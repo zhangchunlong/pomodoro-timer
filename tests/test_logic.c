@@ -128,6 +128,129 @@ static void test_overshoot_single_finish(void) {
     CHECK(p.today_count == 1 && p.phase == PHASE_SHORT_BREAK);
 }
 
+static Pomodoro finished_work(int every) {
+    Pomodoro p = make_idle(every);
+    logic_start(&p, 0);
+    logic_tick(&p, MIN_MS(25));
+    return p;                                    /* ALERTING，下一段是休息 */
+}
+
+static void test_snooze_and_realert(void) {
+    Pomodoro p = finished_work(4);
+    logic_snooze(&p, MIN_MS(25));
+    CHECK(p.snoozed && p.snooze_deadline_ms == MIN_MS(25) + SNOOZE_MS);
+    CHECK(!logic_tick(&p, p.snooze_deadline_ms - 1));
+    CHECK(logic_tick(&p, p.snooze_deadline_ms));
+    CHECK(!p.snoozed && p.state == STATE_ALERTING && p.phase == PHASE_SHORT_BREAK);
+    CHECK(!logic_tick(&p, p.snooze_deadline_ms + 1));
+    logic_snooze(&p, p.snooze_deadline_ms + 1);  /* 可再次推迟 */
+    CHECK(p.snoozed);
+}
+
+static void test_snooze_requires_alerting(void) {
+    Pomodoro p = make_idle(4);
+    logic_snooze(&p, 0); CHECK(!p.snoozed);
+    logic_start(&p, 0); logic_snooze(&p, 1000); CHECK(!p.snoozed);
+}
+
+static void test_skip_short_break(void) {
+    Pomodoro p = finished_work(4);
+    CHECK(logic_can_skip_break(&p));
+    logic_skip_break(&p);
+    CHECK(p.state == STATE_IDLE && p.phase == PHASE_WORK);
+    CHECK(p.cycle_progress == 1 && p.today_count == 1);
+    CHECK(p.remaining_ms == MIN_MS(25) && !p.snoozed);
+}
+
+static void test_skip_long_break_resets_progress(void) {
+    Pomodoro p = make_idle(2);
+    logic_start(&p, 0); logic_tick(&p, MIN_MS(25));   /* -> ALERTING 短休息 */
+    CHECK(p.phase == PHASE_SHORT_BREAK);
+    logic_start(&p, 0); logic_tick(&p, MIN_MS(5));    /* -> ALERTING 工作 */
+    CHECK(p.phase == PHASE_WORK && p.state == STATE_ALERTING);
+    logic_start(&p, 0); logic_tick(&p, MIN_MS(25));   /* 第 2 个番茄 -> 长休息 */
+    CHECK(p.phase == PHASE_LONG_BREAK && p.cycle_progress == 2);
+    logic_skip_break(&p);
+    CHECK(p.state == STATE_IDLE && p.phase == PHASE_WORK && p.cycle_progress == 0);
+    logic_start(&p, 0); logic_tick(&p, MIN_MS(25));
+    CHECK(p.phase == PHASE_SHORT_BREAK);              /* 不再每段触发长休息 */
+}
+
+static void test_skip_break_guard(void) {
+    Pomodoro p = make_idle(4);
+    CHECK(!logic_can_skip_break(&p));
+    logic_skip_break(&p);
+    CHECK(p.state == STATE_IDLE && p.phase == PHASE_WORK);
+    logic_start(&p, 0);
+    logic_skip_break(&p);
+    CHECK(p.state == STATE_RUNNING && p.phase == PHASE_WORK);
+    logic_tick(&p, MIN_MS(25));
+    logic_start(&p, 0); logic_tick(&p, MIN_MS(5));    /* ALERTING，下一段工作 */
+    CHECK(!logic_can_skip_break(&p));
+    logic_skip_break(&p);
+    CHECK(p.state == STATE_ALERTING && p.phase == PHASE_WORK);
+}
+
+static void test_dismiss_alert(void) {
+    Pomodoro p = finished_work(4);
+    logic_snooze(&p, MIN_MS(25));
+    logic_dismiss_alert(&p);
+    CHECK(p.state == STATE_IDLE && p.phase == PHASE_SHORT_BREAK);
+    CHECK(p.remaining_ms == MIN_MS(5) && !p.snoozed);
+    CHECK(p.today_count == 1 && p.cycle_progress == 1);
+}
+
+static void test_check_date_resets_and_keeps_running(void) {
+    Pomodoro p = make_idle(4);
+    logic_start(&p, 0);
+    logic_tick(&p, MIN_MS(25));                       /* 计数 1 */
+    logic_start(&p, 1000);                            /* 正在短休息 */
+    CHECK(!logic_check_date(&p, "2026-12-27"));
+    CHECK(p.today_count == 1);
+    CHECK(logic_check_date(&p, "2026-12-28"));
+    CHECK(p.today_count == 0 && p.cycle_progress == 0);
+    CHECK(strcmp(p.today_date, "2026-12-28") == 0);
+    CHECK(p.state == STATE_RUNNING);                  /* 当前段不被打断 */
+    logic_tick(&p, 1000 + MIN_MS(5));
+    logic_start(&p, 0); logic_tick(&p, MIN_MS(25));
+    CHECK(p.today_count == 1 && p.cycle_progress == 1);
+}
+
+static void test_set_settings(void) {
+    Settings s; logic_default_settings(&s);
+    Pomodoro p = make_idle(4);
+    s.work_minutes = 40;
+    logic_set_settings(&p, &s);
+    CHECK(p.settings.work_minutes == 40 && p.remaining_ms == MIN_MS(40));
+    logic_start(&p, 0);
+    Settings t = s; t.work_minutes = 10;
+    logic_set_settings(&p, &t);                       /* 运行中：剩余不变 */
+    CHECK(p.settings.work_minutes == 10 && p.deadline_ms == MIN_MS(40));
+    Pomodoro q = make_idle(4);
+    q.cycle_progress = 3;
+    Settings u; logic_default_settings(&u); u.long_break_every = 2;
+    logic_set_settings(&q, &u);                       /* 间隔改小：进度钳制 */
+    CHECK(q.cycle_progress == 2);
+    Settings v = { 0, 0, 0, 0, ALERT_NOTIFICATION, false };
+    logic_set_settings(&q, &v);                       /* 越界设置被钳制 */
+    CHECK(q.settings.work_minutes == 1 && q.settings.long_break_every == 1);
+    CHECK(q.cycle_progress <= 1);
+}
+
+static void test_restore_state(void) {
+    Pomodoro p = make_idle(4);
+    logic_restore_state(&p, "2026-12-27", 5, 3, "2026-12-27");
+    CHECK(p.today_count == 5 && p.cycle_progress == 3);
+    CHECK(strcmp(p.today_date, "2026-12-27") == 0);
+    logic_restore_state(&p, "2026-12-27", 5, 9, "2026-12-27");
+    CHECK(p.cycle_progress == 4 && p.today_count == 5);   /* 钳到间隔 */
+    logic_restore_state(&p, "2026-12-27", 5, 3, "2026-12-28");
+    CHECK(p.today_count == 0 && p.cycle_progress == 0);
+    CHECK(strcmp(p.today_date, "2026-12-28") == 0);
+    logic_restore_state(&p, "", -2, -1, "2026-12-28");
+    CHECK(p.today_count == 0 && p.cycle_progress == 0);
+}
+
 int main(void) {
     test_default_settings();
     test_clamp_settings();
@@ -139,6 +262,15 @@ int main(void) {
     test_work_finish_short_break();
     test_cycle_to_long_break_and_back();
     test_overshoot_single_finish();
+    test_snooze_and_realert();
+    test_snooze_requires_alerting();
+    test_skip_short_break();
+    test_skip_long_break_resets_progress();
+    test_skip_break_guard();
+    test_dismiss_alert();
+    test_check_date_resets_and_keeps_running();
+    test_set_settings();
+    test_restore_state();
     printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

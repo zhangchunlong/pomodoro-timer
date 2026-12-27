@@ -1,6 +1,7 @@
 #include "logic.h"
 
 #include <stdio.h>
+#include <string.h>
 
 static int clamp_int(int value, int lo, int hi) {
     if (value < lo) return lo;
@@ -101,29 +102,35 @@ void logic_reset(Pomodoro *p) {
 }
 
 bool logic_tick(Pomodoro *p, int64_t now_ms) {
-    if (p->state != STATE_RUNNING || now_ms < p->deadline_ms) return false;
-    switch (p->phase) {
-    case PHASE_WORK:
-        p->today_count++;
-        p->cycle_progress++;
-        p->phase = (p->cycle_progress >= p->settings.long_break_every)
-                       ? PHASE_LONG_BREAK
-                       : PHASE_SHORT_BREAK;
-        break;
-    case PHASE_SHORT_BREAK:
-        p->phase = PHASE_WORK;
-        break;
-    case PHASE_LONG_BREAK:
-        p->cycle_progress = 0;
-        p->phase = PHASE_WORK;
-        break;
+    if (p->state == STATE_RUNNING && now_ms >= p->deadline_ms) {
+        switch (p->phase) {
+        case PHASE_WORK:
+            p->today_count++;
+            p->cycle_progress++;
+            p->phase = (p->cycle_progress >= p->settings.long_break_every)
+                           ? PHASE_LONG_BREAK
+                           : PHASE_SHORT_BREAK;
+            break;
+        case PHASE_SHORT_BREAK:
+            p->phase = PHASE_WORK;
+            break;
+        case PHASE_LONG_BREAK:
+            p->cycle_progress = 0;
+            p->phase = PHASE_WORK;
+            break;
+        }
+        p->state = STATE_ALERTING;
+        p->snoozed = false;
+        p->snooze_deadline_ms = 0;
+        p->remaining_ms = 0;
+        p->deadline_ms = 0;
+        return true;
     }
-    p->state = STATE_ALERTING;
-    p->snoozed = false;
-    p->snooze_deadline_ms = 0;
-    p->remaining_ms = 0;
-    p->deadline_ms = 0;
-    return true;
+    if (p->state == STATE_ALERTING && p->snoozed && now_ms >= p->snooze_deadline_ms) {
+        p->snoozed = false;
+        return true;
+    }
+    return false;
 }
 
 int64_t logic_remaining_ms(const Pomodoro *p, int64_t now_ms) {
@@ -139,4 +146,59 @@ int64_t logic_remaining_ms(const Pomodoro *p, int64_t now_ms) {
         return 0;
     }
     return 0;
+}
+
+void logic_snooze(Pomodoro *p, int64_t now_ms) {
+    if (p->state != STATE_ALERTING) return;
+    p->snoozed = true;
+    p->snooze_deadline_ms = now_ms + SNOOZE_MS;
+}
+
+bool logic_can_skip_break(const Pomodoro *p) {
+    return p->state == STATE_ALERTING && p->phase != PHASE_WORK;
+}
+
+void logic_skip_break(Pomodoro *p) {
+    if (!logic_can_skip_break(p)) return;
+    if (p->phase == PHASE_LONG_BREAK) p->cycle_progress = 0;
+    p->phase = PHASE_WORK;
+    p->state = STATE_IDLE;
+    p->snoozed = false;
+    p->snooze_deadline_ms = 0;
+    p->remaining_ms = logic_phase_duration_ms(&p->settings, PHASE_WORK);
+}
+
+void logic_dismiss_alert(Pomodoro *p) {
+    if (p->state != STATE_ALERTING) return;
+    p->state = STATE_IDLE;
+    p->snoozed = false;
+    p->snooze_deadline_ms = 0;
+    p->remaining_ms = logic_phase_duration_ms(&p->settings, p->phase);
+}
+
+bool logic_check_date(Pomodoro *p, const char *today) {
+    char date[11];
+    snprintf(date, sizeof date, "%.10s", today);
+    if (strcmp(date, p->today_date) == 0) return false;
+    snprintf(p->today_date, sizeof p->today_date, "%.10s", today);
+    p->today_count = 0;
+    p->cycle_progress = 0;
+    return true;
+}
+
+void logic_set_settings(Pomodoro *p, const Settings *s) {
+    p->settings = *s;
+    logic_clamp_settings(&p->settings);
+    if (p->cycle_progress > p->settings.long_break_every)
+        p->cycle_progress = p->settings.long_break_every;
+    if (p->state == STATE_IDLE)
+        p->remaining_ms = logic_phase_duration_ms(&p->settings, p->phase);
+}
+
+void logic_restore_state(Pomodoro *p, const char *saved_date, int today_count,
+                         int cycle_progress, const char *today) {
+    snprintf(p->today_date, sizeof p->today_date, "%.10s", saved_date);
+    p->today_count = today_count > 0 ? today_count : 0;
+    p->cycle_progress = clamp_int(cycle_progress, 0, p->settings.long_break_every);
+    logic_check_date(p, today);
 }
