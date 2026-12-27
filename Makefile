@@ -1,0 +1,13 @@
+ZIG ?= $(shell command -v zig 2>/dev/null || echo $(HOME)/.local/opt/zig-x86_64-linux-0.17.1/zig)
+WINCC := $(ZIG) cc -target x86_64-windows-gnu
+CFLAGS := -std=c11 -O2 -Wall -Wextra -finput-charset=UTF-8 -Isrc
+
+.PHONY: all test run clean
+build:
+	@mkdir -p build
+build/test_logic.exe: tests/test_logic.c src/logic.c src/logic.h | build
+	$(WINCC) $(CFLAGS) tests/test_logic.c src/logic.c -o $@
+test: build/test_logic.exe
+	./build/test_logic.exe
+clean:
+	rm -rf build
