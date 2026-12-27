@@ -24,7 +24,7 @@ smoke: build/test_logic.exe build/test_settings.exe build/PomodoroTimer.exe
 build/PomodoroTimer.exe: src/main.c src/logic.c src/settings.c src/logic.h src/settings.h src/resource.h build/app.res | build
 	$(WINCC) $(CFLAGS) -s -municode -Wl,--subsystem,windows \
 		src/main.c src/logic.c src/settings.c build/app.res \
-		-o $@ -luser32 -lgdi32 -lshell32 -lwinmm
+		-o $@ -luser32 -lgdi32 -lshell32 -lwinmm -lcomctl32
 run: all
 	./build/PomodoroTimer.exe
 clean:

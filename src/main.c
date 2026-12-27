@@ -6,6 +6,7 @@
 #endif
 
 #include <windows.h>
+#include <commctrl.h>
 #include <shellapi.h>
 #include <stdio.h>
 #include <wchar.h>
@@ -21,12 +22,26 @@
 #define TIMER_ID_TICK      1
 #define TRAY_UID           1
 
-#define PANEL_W 260
-#define PANEL_H 200
-#define ALERT_W 300
-#define ALERT_H 180
-#define SETTINGS_W 320
-#define SETTINGS_H 280
+#define PANEL_W 280
+#define PANEL_H_IDLE 216
+#define PANEL_H_ALERT 260
+#define ALERT_W 320
+#define ALERT_H 208
+#define SETTINGS_W 360
+#define SETTINGS_H 344
+
+#define CLR_ACCENT        RGB(0xD9, 0x4B, 0x3F)
+#define CLR_ACCENT_HOVER  RGB(0xC2, 0x3E, 0x33)
+#define CLR_ACCENT_DOWN   RGB(0xA8, 0x33, 0x29)
+#define CLR_TEXT          RGB(0x1F, 0x23, 0x28)
+#define CLR_TEXT_SOFT     RGB(0x6B, 0x72, 0x80)
+#define CLR_DOT_EMPTY     RGB(0xC9, 0xCE, 0xD5)
+#define CLR_BTN_BG        RGB(0xF1, 0xF3, 0xF5)
+#define CLR_BTN_HOVER     RGB(0xE6, 0xE9, 0xED)
+#define CLR_BTN_DOWN      RGB(0xD8, 0xDC, 0xE2)
+#define CLR_AMBER         RGB(0xB4, 0x53, 0x09)
+#define CLR_EDIT_BORDER   RGB(0xD5, 0xD9, 0xDF)
+#define CLR_DIVIDER       RGB(0xEC, 0xEE, 0xF1)
 
 #define IDC_SET_LABEL_WORK  1311
 #define IDC_SET_LABEL_SHORT 1312
@@ -39,9 +54,12 @@ static HWND g_panel, g_alert, g_settings;
 static HICON g_hIcon;
 static NOTIFYICONDATAW g_nid;
 static UINT g_msgTaskbarCreated;
-static HFONT g_panel_font, g_panel_big;
-static HFONT g_alert_font, g_alert_big;
+static HFONT g_panel_font, g_panel_big, g_panel_title;
+static HFONT g_alert_font, g_alert_big, g_alert_title;
 static HFONT g_settings_font;
+static HWND g_hover_btn;
+static HBRUSH g_white_brush;
+static int g_settings_focus_edit;
 
 static void today_string(char out[11]) {
     SYSTEMTIME st;
@@ -85,10 +103,26 @@ static HFONT make_ui_font(UINT dpi) {
 static HFONT make_big_font(UINT dpi) {
     LOGFONTW lf;
     ZeroMemory(&lf, sizeof lf);
-    lf.lfHeight = -MulDiv(34, (int)dpi, 96);
+    lf.lfHeight = -MulDiv(42, (int)dpi, 96);
     lf.lfWeight = FW_SEMIBOLD;
     lf.lfQuality = CLEARTYPE_QUALITY;
     lstrcpynW(lf.lfFaceName, L"Segoe UI", ARRAYSIZE(lf.lfFaceName));
+    return CreateFontIndirectW(&lf);
+}
+
+static HFONT make_title_font(UINT dpi, int px) {
+    NONCLIENTMETRICSW ncm;
+    ncm.cbSize = sizeof ncm;
+    LOGFONTW lf;
+    ZeroMemory(&lf, sizeof lf);
+    if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof ncm, &ncm, 0)) {
+        lf = ncm.lfMessageFont;
+    } else {
+        lstrcpynW(lf.lfFaceName, L"Segoe UI", ARRAYSIZE(lf.lfFaceName));
+    }
+    lf.lfHeight = -MulDiv(px, (int)dpi, 96);
+    lf.lfWeight = FW_SEMIBOLD;
+    lf.lfQuality = CLEARTYPE_QUALITY;
     return CreateFontIndirectW(&lf);
 }
 
@@ -97,6 +131,263 @@ static void set_children_font(HWND parent, HFONT ui, HFONT big, int big_id) {
         HFONT f = (big_id != 0 && GetDlgCtrlID(c) == big_id && big) ? big : ui;
         SendMessageW(c, WM_SETFONT, (WPARAM)f, TRUE);
     }
+}
+
+static void set_child_font(HWND parent, int id, HFONT f) {
+    HWND c = GetDlgItem(parent, id);
+    if (c && f) SendMessageW(c, WM_SETFONT, (WPARAM)f, TRUE);
+}
+
+static HBRUSH white_brush(void) {
+    if (!g_white_brush) g_white_brush = CreateSolidBrush(RGB(0xFF, 0xFF, 0xFF));
+    return g_white_brush;
+}
+
+static void fill_round(HDC dc, RECT r, int radius, COLORREF color) {
+    if (radius < 1) radius = 1;
+    HBRUSH b = CreateSolidBrush(color);
+    HBRUSH oldb = (HBRUSH)SelectObject(dc, b);
+    HPEN oldp = (HPEN)SelectObject(dc, GetStockObject(NULL_PEN));
+    RoundRect(dc, r.left, r.top, r.right, r.bottom, radius * 2, radius * 2);
+    SelectObject(dc, oldp);
+    SelectObject(dc, oldb);
+    DeleteObject(b);
+}
+
+static void outline_round(HDC dc, RECT r, int radius, COLORREF color) {
+    if (radius < 1) radius = 1;
+    HPEN p = CreatePen(PS_SOLID, 1, color);
+    HPEN oldp = (HPEN)SelectObject(dc, p);
+    HBRUSH oldb = (HBRUSH)SelectObject(dc, GetStockObject(NULL_BRUSH));
+    RoundRect(dc, r.left, r.top, r.right, r.bottom, radius * 2, radius * 2);
+    SelectObject(dc, oldp);
+    SelectObject(dc, oldb);
+    DeleteObject(p);
+}
+
+static void hover_reset(void) {
+    if (g_hover_btn) {
+        HWND old = g_hover_btn;
+        g_hover_btn = NULL;
+        if (IsWindow(old)) InvalidateRect(old, NULL, TRUE);
+    }
+}
+
+static int button_kind(UINT id) {
+    switch (id) {
+    case IDC_PANEL_PRIMARY:
+    case IDC_ALERT_PRIMARY:
+    case IDC_SET_SAVE:
+        return 0; /* accent fill */
+    case IDC_PANEL_CLOSE:
+    case IDC_PANEL_SETTINGS:
+        return 2; /* ghost */
+    default:
+        return 1; /* light fill */
+    }
+}
+
+static void draw_button(const DRAWITEMSTRUCT *dis) {
+    HWND hw = dis->hwndItem;
+    HDC dc = dis->hDC;
+    RECT rc = dis->rcItem;
+    int kind = button_kind(dis->CtlID);
+    bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+    bool hover = g_hover_btn == hw;
+    bool focused = ((dis->itemState & ODS_FOCUS) != 0) &&
+                   ((dis->itemState & ODS_NOFOCUSRECT) == 0);
+    int radius = S(hw, kind == 2 ? 6 : 8);
+    COLORREF bg, fg;
+    if (kind == 0) {
+        bg = pressed ? CLR_ACCENT_DOWN : hover ? CLR_ACCENT_HOVER : CLR_ACCENT;
+        fg = RGB(0xFF, 0xFF, 0xFF);
+    } else if (kind == 1) {
+        bg = pressed ? CLR_BTN_DOWN : hover ? CLR_BTN_HOVER : CLR_BTN_BG;
+        fg = CLR_TEXT;
+    } else {
+        bg = pressed ? CLR_BTN_DOWN : hover ? CLR_BTN_HOVER : RGB(0xFF, 0xFF, 0xFF);
+        fg = (pressed || hover) ? CLR_TEXT : CLR_TEXT_SOFT;
+    }
+    FillRect(dc, &rc, white_brush());
+    RECT r = rc;
+    int inset = S(hw, 1);
+    InflateRect(&r, -inset, -inset);
+    fill_round(dc, r, radius, bg);
+    if (focused) {
+        RECT fr = r;
+        int fi = S(hw, 3);
+        InflateRect(&fr, -fi, -fi);
+        outline_round(dc, fr, S(hw, kind == 2 ? 4 : 5),
+                      kind == 0 ? RGB(0xFF, 0xFF, 0xFF) : CLR_ACCENT);
+    }
+    wchar_t text[64];
+    text[0] = L'\0';
+    GetWindowTextW(hw, text, ARRAYSIZE(text));
+    HFONT f = (HFONT)SendMessageW(hw, WM_GETFONT, 0, 0);
+    HFONT oldf = f ? (HFONT)SelectObject(dc, f) : NULL;
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, fg);
+    DrawTextW(dc, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    if (oldf) SelectObject(dc, oldf);
+}
+
+static void draw_count(const DRAWITEMSTRUCT *dis) {
+    HWND hw = dis->hwndItem;
+    HDC dc = dis->hDC;
+    RECT rc = dis->rcItem;
+    FillRect(dc, &rc, white_brush());
+    wchar_t text[128];
+    text[0] = L'\0';
+    GetWindowTextW(hw, text, ARRAYSIZE(text));
+    HFONT f = (HFONT)SendMessageW(hw, WM_GETFONT, 0, 0);
+    HFONT oldf = f ? (HFONT)SelectObject(dc, f) : NULL;
+    SetBkMode(dc, TRANSPARENT);
+
+    const wchar_t *tok[8];
+    int tlen[8];
+    int nt = 0;
+    const wchar_t *p = text;
+    while (*p && nt < 8) {
+        while (*p == L' ') p++;
+        if (!*p) break;
+        const wchar_t *s = p;
+        while (*p && *p != L' ') p++;
+        tok[nt] = s;
+        tlen[nt] = (int)(p - s);
+        nt++;
+    }
+    if (nt < 2) {
+        SetTextColor(dc, CLR_TEXT_SOFT);
+        DrawTextW(dc, text, -1, &rc,
+                  DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        if (oldf) SelectObject(dc, oldf);
+        return;
+    }
+    SIZE sz[8];
+    SIZE sp;
+    GetTextExtentPoint32W(dc, L" ", 1, &sp);
+    int total = 0;
+    for (int i = 0; i < nt; i++) {
+        GetTextExtentPoint32W(dc, tok[i], tlen[i], &sz[i]);
+        total += sz[i].cx + (i ? sp.cx : 0);
+    }
+    int x = rc.left + ((rc.right - rc.left) - total) / 2;
+    for (int i = 0; i < nt; i++) {
+        if (i) x += sp.cx;
+        if (i == 1) {
+            /* cycle-progress marks: filled dots in accent, empty in light grey */
+            for (int k = 0; k < tlen[i]; k++) {
+                SIZE cs;
+                GetTextExtentPoint32W(dc, tok[i] + k, 1, &cs);
+                SetTextColor(dc, tok[i][k] == L'●' ? CLR_ACCENT : CLR_DOT_EMPTY);
+                RECT tr = { x, rc.top, x + cs.cx, rc.bottom };
+                DrawTextW(dc, tok[i] + k, 1, &tr,
+                          DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                x += cs.cx;
+            }
+        } else {
+            SetTextColor(dc, CLR_TEXT_SOFT);
+            RECT tr = { x, rc.top, x + sz[i].cx, rc.bottom };
+            DrawTextW(dc, tok[i], tlen[i], &tr,
+                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            x += sz[i].cx;
+        }
+    }
+    if (oldf) SelectObject(dc, oldf);
+}
+
+static void paint_surface(HWND hwnd, HDC dc) {
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    FillRect(dc, &rc, white_brush());
+    RECT bar = { rc.left, rc.top, rc.right, rc.top + S(hwnd, 4) };
+    HBRUSH b = CreateSolidBrush(CLR_ACCENT);
+    FillRect(dc, &bar, b);
+    DeleteObject(b);
+}
+
+static COLORREF static_text_color(int id) {
+    switch (id) {
+    case IDC_PANEL_STATE:
+        switch (g_p.state) {
+        case STATE_RUNNING: return CLR_ACCENT;
+        case STATE_PAUSED: return CLR_AMBER;
+        case STATE_ALERTING: return g_p.snoozed ? CLR_AMBER : CLR_ACCENT;
+        default: return CLR_TEXT_SOFT;
+        }
+    case IDC_PANEL_COUNT:
+    case IDC_ALERT_SUBTITLE:
+        return CLR_TEXT_SOFT;
+    case IDC_ALERT_TITLE:
+        return CLR_ACCENT;
+    case IDC_PANEL_TITLE:
+    case IDC_PANEL_TIME:
+    case IDC_ALERT_TIME:
+    default:
+        return CLR_TEXT;
+    }
+}
+
+static LRESULT handle_ctlcolor(UINT msg, WPARAM wParam, LPARAM lParam) {
+    HDC dc = (HDC)wParam;
+    HWND ctl = (HWND)lParam;
+    int id = ctl ? GetDlgCtrlID(ctl) : 0;
+    if (msg == WM_CTLCOLOREDIT) {
+        SetBkColor(dc, RGB(0xFF, 0xFF, 0xFF));
+        SetTextColor(dc, CLR_TEXT);
+        return (LRESULT)white_brush();
+    }
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, static_text_color(id));
+    return (LRESULT)white_brush();
+}
+
+static LRESULT handle_drawitem(LPARAM lParam) {
+    DRAWITEMSTRUCT *dis = (DRAWITEMSTRUCT *)lParam;
+    if (!dis) return FALSE;
+    if (dis->CtlType == ODT_BUTTON && dis->CtlID >= 1100) {
+        draw_button(dis);
+        return TRUE;
+    }
+    if (dis->CtlType == ODT_STATIC && dis->CtlID == IDC_PANEL_COUNT) {
+        draw_count(dis);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static LRESULT CALLBACK button_subclass_proc(HWND hwnd, UINT msg, WPARAM wParam,
+                                             LPARAM lParam, UINT_PTR idSubclass,
+                                             DWORD_PTR refData) {
+    (void)idSubclass;
+    (void)refData;
+    switch (msg) {
+    case WM_MOUSEMOVE: {
+        if (g_hover_btn != hwnd) {
+            hover_reset();
+            g_hover_btn = hwnd;
+            InvalidateRect(hwnd, NULL, TRUE);
+        }
+        TRACKMOUSEEVENT tme;
+        tme.cbSize = sizeof tme;
+        tme.dwFlags = TME_LEAVE;
+        tme.hwndTrack = hwnd;
+        tme.dwHoverTime = 0;
+        TrackMouseEvent(&tme);
+        break;
+    }
+    case WM_MOUSELEAVE:
+        if (g_hover_btn == hwnd) {
+            g_hover_btn = NULL;
+            InvalidateRect(hwnd, NULL, TRUE);
+        }
+        break;
+    case WM_NCDESTROY:
+        if (g_hover_btn == hwnd) g_hover_btn = NULL;
+        RemoveWindowSubclass(hwnd, button_subclass_proc, 1);
+        break;
+    }
+    return DefSubclassProc(hwnd, msg, wParam, lParam);
 }
 
 static void app_persist(void) {
@@ -108,6 +399,9 @@ static void notify_alert(void);
 static void show_settings(void);
 static void alert_anchor(HWND hwnd, HMONITOR mon, UINT flags);
 static void settings_anchor(HWND hwnd, HMONITOR mon, UINT flags);
+static void panel_anchor(HWND hwnd, HMONITOR mon, UINT flags);
+static void panel_layout(void);
+static int panel_h_logical(void);
 
 static void app_emit_alert(void) {
     if (g_p.settings.sound) {
@@ -120,6 +414,7 @@ static void app_emit_alert(void) {
 
 static void alert_hide(void) {
     if (g_alert) ShowWindow(g_alert, SW_HIDE);
+    hover_reset();
 }
 
 static void app_sync_timer(void) {
@@ -203,6 +498,15 @@ static void app_refresh(void) {
                g_p.state == STATE_ALERTING ? SW_SHOW : SW_HIDE);
     ShowWindow(GetDlgItem(g_panel, IDC_PANEL_SKIP),
                logic_can_skip_break(&g_p) ? SW_SHOW : SW_HIDE);
+    InvalidateRect(GetDlgItem(g_panel, IDC_PANEL_COUNT), NULL, FALSE);
+
+    panel_layout();
+    if (g_panel && IsWindowVisible(g_panel)) {
+        RECT wr;
+        GetWindowRect(g_panel, &wr);
+        if (wr.bottom - wr.top != S(g_panel, panel_h_logical()))
+            panel_anchor(g_panel, NULL, SWP_NOACTIVATE);
+    }
 
     app_sync_timer();
 }
@@ -230,18 +534,23 @@ static void tray_remove(void) {
     Shell_NotifyIconW(NIM_DELETE, &g_nid);
 }
 
+static int panel_h_logical(void) {
+    return g_p.state == STATE_ALERTING ? PANEL_H_ALERT : PANEL_H_IDLE;
+}
+
 static void panel_anchor(HWND hwnd, HMONITOR mon, UINT flags) {
     RECT work;
     if (!monitor_work_rect(hwnd, mon, &work)) return;
     int margin = S(hwnd, 12);
     int w = S(hwnd, PANEL_W);
-    int h = S(hwnd, PANEL_H);
+    int h = S(hwnd, panel_h_logical());
     SetWindowPos(hwnd, HWND_TOPMOST,
                  work.right - w - margin, work.bottom - h - margin,
                  w, h, flags);
 }
 
 static void panel_show(void) {
+    hover_reset();
     app_refresh();
     POINT pt;
     GetCursorPos(&pt);
@@ -251,7 +560,7 @@ static void panel_show(void) {
 
     int margin = S(g_panel, 12);
     int w = S(g_panel, PANEL_W);
-    int h = S(g_panel, PANEL_H);
+    int h = S(g_panel, panel_h_logical());
     UINT dpi_before = GetDpiForWindow(g_panel);
     SetWindowPos(g_panel, HWND_TOPMOST,
                  work.right - w - margin, work.bottom - h - margin, w, h,
@@ -267,6 +576,7 @@ static void panel_show(void) {
 static void panel_hide(void) {
     if (g_panel) {
         ShowWindow(g_panel, SW_HIDE);
+        hover_reset();
         SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
     }
 }
@@ -331,11 +641,13 @@ static void handle_command(UINT id) {
         logic_set_settings(&g_p, &ns);
         app_persist();
         ShowWindow(g_settings, SW_HIDE);
+        hover_reset();
         app_refresh();
         break;
     }
     case IDC_SET_CANCEL:
         ShowWindow(g_settings, SW_HIDE);
+        hover_reset();
         break;
     case IDC_ALERT_PRIMARY:
         logic_start(&g_p, now);
@@ -380,64 +692,81 @@ static void handle_menu_command(UINT id) {
 
 static HWND create_child(HWND parent, const wchar_t *cls, int id,
                          const wchar_t *text, DWORD style) {
-    return CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style,
-                           0, 0, 0, 0, parent, (HMENU)(INT_PTR)id, g_hInst, NULL);
+    HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style,
+                             0, 0, 0, 0, parent, (HMENU)(INT_PTR)id, g_hInst, NULL);
+    if (c && lstrcmpW(cls, L"BUTTON") == 0 &&
+        (style & BS_TYPEMASK) == BS_OWNERDRAW)
+        SetWindowSubclass(c, button_subclass_proc, 1, 0);
+    return c;
 }
 
 static void panel_layout(void) {
-    int m = S(g_panel, 12);
-    int right = S(g_panel, PANEL_W) - m;
+    int w = S(g_panel, PANEL_W);
+    int m = S(g_panel, 20);
+    int inner = w - 2 * m;
+    int gap = S(g_panel, 8);
+    int sw = S(g_panel, 52);
+    int rw = S(g_panel, 56);
 
     MoveWindow(GetDlgItem(g_panel, IDC_PANEL_TITLE),
-               m, S(g_panel, 8), S(g_panel, 120), S(g_panel, 22), TRUE);
+               m, S(g_panel, 14), inner - sw - gap, S(g_panel, 24), TRUE);
     MoveWindow(GetDlgItem(g_panel, IDC_PANEL_CLOSE),
-               right - S(g_panel, 56), S(g_panel, 6), S(g_panel, 56), S(g_panel, 24), TRUE);
+               w - m - S(g_panel, 48), S(g_panel, 12), S(g_panel, 48), S(g_panel, 26), TRUE);
     MoveWindow(GetDlgItem(g_panel, IDC_PANEL_STATE),
-               m, S(g_panel, 32), right - m, S(g_panel, 18), TRUE);
+               m, S(g_panel, 44), inner, S(g_panel, 20), TRUE);
     MoveWindow(GetDlgItem(g_panel, IDC_PANEL_TIME),
-               m, S(g_panel, 52), right - m, S(g_panel, 36), TRUE);
+               m, S(g_panel, 66), inner, S(g_panel, 62), TRUE);
     MoveWindow(GetDlgItem(g_panel, IDC_PANEL_COUNT),
-               m, S(g_panel, 90), right - m, S(g_panel, 18), TRUE);
+               m, S(g_panel, 132), inner, S(g_panel, 20), TRUE);
 
+    int set_x = w - m - sw;
+    int reset_x = set_x - gap - rw;
     MoveWindow(GetDlgItem(g_panel, IDC_PANEL_PRIMARY),
-               m, S(g_panel, 116), S(g_panel, 110), S(g_panel, 28), TRUE);
+               m, S(g_panel, 164), reset_x - gap - m, S(g_panel, 36), TRUE);
     MoveWindow(GetDlgItem(g_panel, IDC_PANEL_RESET),
-               m + S(g_panel, 116), S(g_panel, 116), S(g_panel, 56), S(g_panel, 28), TRUE);
-    MoveWindow(GetDlgItem(g_panel, IDC_PANEL_SNOOZE),
-               m + S(g_panel, 178), S(g_panel, 116), S(g_panel, 58), S(g_panel, 28), TRUE);
-    MoveWindow(GetDlgItem(g_panel, IDC_PANEL_SKIP),
-               m, S(g_panel, 150), S(g_panel, 110), S(g_panel, 28), TRUE);
+               reset_x, S(g_panel, 164), rw, S(g_panel, 36), TRUE);
     MoveWindow(GetDlgItem(g_panel, IDC_PANEL_SETTINGS),
-               right - S(g_panel, 56), S(g_panel, 150), S(g_panel, 56), S(g_panel, 28), TRUE);
+               set_x, S(g_panel, 164), sw, S(g_panel, 36), TRUE);
+
+    int half = (inner - gap) / 2;
+    MoveWindow(GetDlgItem(g_panel, IDC_PANEL_SNOOZE),
+               m, S(g_panel, 212), half, S(g_panel, 32), TRUE);
+    MoveWindow(GetDlgItem(g_panel, IDC_PANEL_SKIP),
+               m + half + gap, S(g_panel, 212), inner - half - gap, S(g_panel, 32), TRUE);
 }
 
 static void panel_create_controls(HWND hwnd) {
     create_child(hwnd, L"STATIC", IDC_PANEL_TITLE, L"番茄钟", SS_LEFT);
-    create_child(hwnd, L"BUTTON", IDC_PANEL_CLOSE, L"收起", BS_PUSHBUTTON);
-    create_child(hwnd, L"STATIC", IDC_PANEL_STATE, L"", SS_LEFT);
-    create_child(hwnd, L"STATIC", IDC_PANEL_TIME, L"", SS_LEFT);
-    create_child(hwnd, L"STATIC", IDC_PANEL_COUNT, L"", SS_LEFT);
-    create_child(hwnd, L"BUTTON", IDC_PANEL_PRIMARY, L"", BS_DEFPUSHBUTTON);
-    create_child(hwnd, L"BUTTON", IDC_PANEL_RESET, L"重置", BS_PUSHBUTTON);
-    create_child(hwnd, L"BUTTON", IDC_PANEL_SNOOZE, L"+5 分钟", BS_PUSHBUTTON);
-    create_child(hwnd, L"BUTTON", IDC_PANEL_SKIP, L"跳过休息", BS_PUSHBUTTON);
-    create_child(hwnd, L"BUTTON", IDC_PANEL_SETTINGS, L"设置", BS_PUSHBUTTON);
+    create_child(hwnd, L"BUTTON", IDC_PANEL_CLOSE, L"收起", BS_OWNERDRAW);
+    create_child(hwnd, L"STATIC", IDC_PANEL_STATE, L"", SS_CENTER);
+    create_child(hwnd, L"STATIC", IDC_PANEL_TIME, L"", SS_CENTER);
+    create_child(hwnd, L"STATIC", IDC_PANEL_COUNT, L"", SS_OWNERDRAW);
+    create_child(hwnd, L"BUTTON", IDC_PANEL_PRIMARY, L"", BS_OWNERDRAW);
+    create_child(hwnd, L"BUTTON", IDC_PANEL_RESET, L"重置", BS_OWNERDRAW);
+    create_child(hwnd, L"BUTTON", IDC_PANEL_SNOOZE, L"+5 分钟", BS_OWNERDRAW);
+    create_child(hwnd, L"BUTTON", IDC_PANEL_SKIP, L"跳过休息", BS_OWNERDRAW);
+    create_child(hwnd, L"BUTTON", IDC_PANEL_SETTINGS, L"设置", BS_OWNERDRAW);
 }
 
 static void panel_apply_fonts(HWND hwnd) {
     if (g_panel_font) DeleteObject(g_panel_font);
     if (g_panel_big) DeleteObject(g_panel_big);
+    if (g_panel_title) DeleteObject(g_panel_title);
     UINT dpi = GetDpiForWindow(hwnd);
     g_panel_font = make_ui_font(dpi);
     g_panel_big = make_big_font(dpi);
+    g_panel_title = make_title_font(dpi, 14);
     set_children_font(hwnd, g_panel_font, g_panel_big, IDC_PANEL_TIME);
+    set_child_font(hwnd, IDC_PANEL_TITLE, g_panel_title);
 }
 
 static void panel_destroy_fonts(void) {
     if (g_panel_font) DeleteObject(g_panel_font);
     if (g_panel_big) DeleteObject(g_panel_big);
+    if (g_panel_title) DeleteObject(g_panel_title);
     g_panel_font = NULL;
     g_panel_big = NULL;
+    g_panel_title = NULL;
 }
 
 static void alert_outer_size(HWND ref, int *out_w, int *out_h) {
@@ -463,39 +792,43 @@ static void alert_anchor(HWND hwnd, HMONITOR mon, UINT flags) {
 }
 
 static void alert_layout(void) {
-    int m = S(g_alert, 16);
     int cw = S(g_alert, ALERT_W);
+    int m = S(g_alert, 20);
     int inner = cw - 2 * m;
 
     MoveWindow(GetDlgItem(g_alert, IDC_ALERT_TITLE),
-               m, S(g_alert, 14), inner, S(g_alert, 26), TRUE);
+               m, S(g_alert, 18), inner, S(g_alert, 30), TRUE);
     MoveWindow(GetDlgItem(g_alert, IDC_ALERT_SUBTITLE),
-               m, S(g_alert, 42), inner, S(g_alert, 20), TRUE);
+               m, S(g_alert, 52), inner, S(g_alert, 20), TRUE);
     MoveWindow(GetDlgItem(g_alert, IDC_ALERT_TIME),
-               m, S(g_alert, 66), inner, S(g_alert, 38), TRUE);
+               m, S(g_alert, 75), inner, S(g_alert, 62), TRUE);
 
-    int gap = S(g_alert, 6);
-    int pw = S(g_alert, 88);
-    int nw = S(g_alert, 80);
-    int kw = S(g_alert, 88);
-    int x = (cw - (pw + nw + kw + 2 * gap)) / 2;
-    int y = S(g_alert, 124);
-    int bh = S(g_alert, 30);
-    MoveWindow(GetDlgItem(g_alert, IDC_ALERT_PRIMARY),
-               x, y, pw, bh, TRUE);
-    MoveWindow(GetDlgItem(g_alert, IDC_ALERT_SNOOZE),
-               x + pw + gap, y, nw, bh, TRUE);
-    MoveWindow(GetDlgItem(g_alert, IDC_ALERT_SKIP),
-               x + pw + gap + nw + gap, y, kw, bh, TRUE);
+    int gap = S(g_alert, 8);
+    int pw = S(g_alert, 100);
+    int nw = S(g_alert, 84);
+    int kw = S(g_alert, 92);
+    int y = S(g_alert, 150);
+    int bh = S(g_alert, 34);
+    HWND skip = GetDlgItem(g_alert, IDC_ALERT_SKIP);
+    bool show_skip = skip && ((GetWindowLongPtrW(skip, GWL_STYLE) & WS_VISIBLE) != 0);
+    int total = show_skip ? pw + gap + nw + gap + kw : pw + gap + nw;
+    int x = (cw - total) / 2;
+    MoveWindow(GetDlgItem(g_alert, IDC_ALERT_PRIMARY), x, y, pw, bh, TRUE);
+    x += pw + gap;
+    MoveWindow(GetDlgItem(g_alert, IDC_ALERT_SNOOZE), x, y, nw, bh, TRUE);
+    if (show_skip) {
+        x += nw + gap;
+        MoveWindow(GetDlgItem(g_alert, IDC_ALERT_SKIP), x, y, kw, bh, TRUE);
+    }
 }
 
 static void alert_create_controls(HWND hwnd) {
     create_child(hwnd, L"STATIC", IDC_ALERT_TITLE, L"", SS_CENTER);
     create_child(hwnd, L"STATIC", IDC_ALERT_SUBTITLE, L"", SS_CENTER);
     create_child(hwnd, L"STATIC", IDC_ALERT_TIME, L"", SS_CENTER);
-    create_child(hwnd, L"BUTTON", IDC_ALERT_PRIMARY, L"", BS_DEFPUSHBUTTON);
-    create_child(hwnd, L"BUTTON", IDC_ALERT_SNOOZE, L"+5 分钟", BS_PUSHBUTTON);
-    create_child(hwnd, L"BUTTON", IDC_ALERT_SKIP, L"跳过休息", BS_PUSHBUTTON);
+    create_child(hwnd, L"BUTTON", IDC_ALERT_PRIMARY, L"", BS_OWNERDRAW);
+    create_child(hwnd, L"BUTTON", IDC_ALERT_SNOOZE, L"+5 分钟", BS_OWNERDRAW);
+    create_child(hwnd, L"BUTTON", IDC_ALERT_SKIP, L"跳过休息", BS_OWNERDRAW);
 }
 
 static void alert_show(void) {
@@ -534,6 +867,8 @@ static void alert_show(void) {
     SetDlgItemTextW(g_alert, IDC_ALERT_PRIMARY, primary);
     ShowWindow(GetDlgItem(g_alert, IDC_ALERT_SKIP),
                logic_can_skip_break(&g_p) ? SW_SHOW : SW_HIDE);
+    alert_layout();
+    hover_reset();
 
     int w, h;
     alert_outer_size(g_alert, &w, &h);
@@ -595,17 +930,22 @@ static void notify_alert(void) {
 static void alert_apply_fonts(HWND hwnd) {
     if (g_alert_font) DeleteObject(g_alert_font);
     if (g_alert_big) DeleteObject(g_alert_big);
+    if (g_alert_title) DeleteObject(g_alert_title);
     UINT dpi = GetDpiForWindow(hwnd);
     g_alert_font = make_ui_font(dpi);
     g_alert_big = make_big_font(dpi);
+    g_alert_title = make_title_font(dpi, 20);
     set_children_font(hwnd, g_alert_font, g_alert_big, IDC_ALERT_TIME);
+    set_child_font(hwnd, IDC_ALERT_TITLE, g_alert_title);
 }
 
 static void alert_destroy_fonts(void) {
     if (g_alert_font) DeleteObject(g_alert_font);
     if (g_alert_big) DeleteObject(g_alert_big);
+    if (g_alert_title) DeleteObject(g_alert_title);
     g_alert_font = NULL;
     g_alert_big = NULL;
+    g_alert_title = NULL;
 }
 
 static LRESULT CALLBACK alert_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -623,6 +963,21 @@ static LRESULT CALLBACK alert_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         alert_anchor(hwnd, NULL, SWP_NOACTIVATE);
         return 0;
     }
+
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        paint_surface(hwnd, dc);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+
+    case WM_DRAWITEM:
+        return handle_drawitem(lParam);
+
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
+        return handle_ctlcolor(msg, wParam, lParam);
 
     case WM_CLOSE:
         logic_dismiss_alert(&g_p);
@@ -670,13 +1025,11 @@ static void settings_anchor(HWND hwnd, HMONITOR mon, UINT flags) {
 }
 
 static void settings_layout(void) {
-    int m = S(g_settings, 16);
+    int m = S(g_settings, 24);
     int cw = S(g_settings, SETTINGS_W);
-    int label_w = S(g_settings, 182);
-    int edit_x = m + S(g_settings, 186);
-    int edit_w = S(g_settings, 102);
-    int row_h = S(g_settings, 24);
-    int row_gap = S(g_settings, 32);
+    int frame_x = S(g_settings, 222);
+    int frame_w = S(g_settings, 114);
+    int frame_h = S(g_settings, 32);
 
     static const struct {
         int label_id;
@@ -688,32 +1041,58 @@ static void settings_layout(void) {
         { IDC_SET_LABEL_EVERY, IDC_SET_EVERY },
     };
     for (int i = 0; i < 4; i++) {
-        int y = S(g_settings, 16) + i * row_gap;
+        int y = S(g_settings, 24) + i * S(g_settings, 44);
         MoveWindow(GetDlgItem(g_settings, rows[i].label_id),
-                   m, y, label_w, row_h, TRUE);
+                   m, y + S(g_settings, 6), S(g_settings, 180), S(g_settings, 20), TRUE);
         MoveWindow(GetDlgItem(g_settings, rows[i].edit_id),
-                   edit_x, y, edit_w, row_h, TRUE);
+                   frame_x + S(g_settings, 8), y + S(g_settings, 5),
+                   frame_w - S(g_settings, 16), frame_h - S(g_settings, 10), TRUE);
     }
 
-    int radio_y = S(g_settings, 160);
-    int radio_h = S(g_settings, 22);
+    int radio_y = S(g_settings, 212);
+    int radio_h = S(g_settings, 24);
     MoveWindow(GetDlgItem(g_settings, IDC_SET_MODE_WINDOW),
                m, radio_y, S(g_settings, 150), radio_h, TRUE);
     MoveWindow(GetDlgItem(g_settings, IDC_SET_MODE_NOTIFY),
-               m + S(g_settings, 160), radio_y, S(g_settings, 110), radio_h, TRUE);
+               m + S(g_settings, 164), radio_y, S(g_settings, 110), radio_h, TRUE);
     MoveWindow(GetDlgItem(g_settings, IDC_SET_SOUND),
-               m, S(g_settings, 190), S(g_settings, 120), radio_h, TRUE);
+               m, S(g_settings, 244), S(g_settings, 120), radio_h, TRUE);
 
-    int save_w = S(g_settings, 88);
-    int cancel_w = S(g_settings, 80);
+    int save_w = S(g_settings, 96);
+    int cancel_w = S(g_settings, 88);
     int gap = S(g_settings, 12);
-    int btn_x = (cw - (save_w + cancel_w + gap)) / 2;
-    int btn_y = S(g_settings, 234);
-    int btn_h = S(g_settings, 30);
+    int btn_y = S(g_settings, 286);
+    int btn_h = S(g_settings, 34);
+    int save_x = cw - m - save_w;
+    int cancel_x = save_x - gap - cancel_w;
     MoveWindow(GetDlgItem(g_settings, IDC_SET_SAVE),
-               btn_x, btn_y, save_w, btn_h, TRUE);
+               save_x, btn_y, save_w, btn_h, TRUE);
     MoveWindow(GetDlgItem(g_settings, IDC_SET_CANCEL),
-               btn_x + save_w + gap, btn_y, cancel_w, btn_h, TRUE);
+               cancel_x, btn_y, cancel_w, btn_h, TRUE);
+}
+
+static void settings_paint(HWND hwnd, HDC dc) {
+    paint_surface(hwnd, dc);
+    int frame_x = S(hwnd, 222);
+    int frame_w = S(hwnd, 114);
+    int frame_h = S(hwnd, 32);
+    static const int edit_ids[4] = {
+        IDC_SET_WORK, IDC_SET_SHORT, IDC_SET_LONG, IDC_SET_EVERY,
+    };
+    for (int i = 0; i < 4; i++) {
+        int y = S(hwnd, 24) + i * S(hwnd, 44);
+        RECT fr = { frame_x, y, frame_x + frame_w, y + frame_h };
+        bool focused = g_settings_focus_edit == edit_ids[i];
+        outline_round(dc, fr, S(hwnd, 6), focused ? CLR_ACCENT : CLR_EDIT_BORDER);
+    }
+    int dy = S(hwnd, 198);
+    int lh = S(hwnd, 1);
+    if (lh < 1) lh = 1;
+    int m = S(hwnd, 24);
+    RECT line = { m, dy, S(hwnd, SETTINGS_W) - m, dy + lh };
+    HBRUSH b = CreateSolidBrush(CLR_DIVIDER);
+    FillRect(dc, &line, b);
+    DeleteObject(b);
 }
 
 static void settings_create_controls(HWND hwnd) {
@@ -730,8 +1109,8 @@ static void settings_create_controls(HWND hwnd) {
     create_child(hwnd, L"BUTTON", IDC_SET_MODE_NOTIFY, L"系统通知",
                  BS_AUTORADIOBUTTON);
     create_child(hwnd, L"BUTTON", IDC_SET_SOUND, L"提示音", BS_AUTOCHECKBOX);
-    create_child(hwnd, L"BUTTON", IDC_SET_SAVE, L"保存", BS_DEFPUSHBUTTON);
-    create_child(hwnd, L"BUTTON", IDC_SET_CANCEL, L"取消", BS_PUSHBUTTON);
+    create_child(hwnd, L"BUTTON", IDC_SET_SAVE, L"保存", BS_OWNERDRAW);
+    create_child(hwnd, L"BUTTON", IDC_SET_CANCEL, L"取消", BS_OWNERDRAW);
 }
 
 static void show_settings(void) {
@@ -778,6 +1157,8 @@ static void show_settings(void) {
         settings_anchor(g_settings, mon, SWP_NOACTIVATE);
     SetForegroundWindow(g_settings);
     SetFocus(GetDlgItem(g_settings, IDC_SET_WORK));
+    hover_reset();
+    InvalidateRect(g_settings, NULL, FALSE);
 }
 
 static void settings_apply_fonts(HWND hwnd) {
@@ -808,17 +1189,44 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         return 0;
     }
 
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        settings_paint(hwnd, dc);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+
+    case WM_DRAWITEM:
+        return handle_drawitem(lParam);
+
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
+    case WM_CTLCOLOREDIT:
+        return handle_ctlcolor(msg, wParam, lParam);
+
     case WM_CLOSE:
         ShowWindow(hwnd, SW_HIDE);
+        hover_reset();
         return 0;
 
-    case WM_COMMAND:
-        if (HIWORD(wParam) == 0) {
-            UINT id = LOWORD(wParam);
+    case WM_COMMAND: {
+        UINT id = LOWORD(wParam);
+        UINT code = HIWORD(wParam);
+        if (code == EN_SETFOCUS) {
+            g_settings_focus_edit = (int)id;
+            InvalidateRect(hwnd, NULL, FALSE);
+        } else if (code == EN_KILLFOCUS) {
+            if (g_settings_focus_edit == (int)id) {
+                g_settings_focus_edit = 0;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+        } else if (code == 0) {
             if (id >= 1001 && id <= 1005) handle_menu_command(id);
             else if (id >= 1100) handle_command(id);
         }
         return 0;
+    }
 
     case WM_DESTROY:
         settings_destroy_fonts();
@@ -850,6 +1258,21 @@ static LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         panel_anchor(hwnd, NULL, SWP_NOACTIVATE);
         return 0;
     }
+
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        paint_surface(hwnd, dc);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+
+    case WM_DRAWITEM:
+        return handle_drawitem(lParam);
+
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
+        return handle_ctlcolor(msg, wParam, lParam);
 
     case WM_TIMER:
         if (wParam == TIMER_ID_TICK) {
