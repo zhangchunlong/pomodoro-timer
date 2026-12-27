@@ -53,6 +53,17 @@ static int S(HWND hwnd, int px) {
     return MulDiv(px, (int)GetDpiForWindow(hwnd), 96);
 }
 
+static bool monitor_work_rect(HWND hwnd, HMONITOR mon, RECT *work) {
+    MONITORINFO mi;
+    mi.cbSize = sizeof mi;
+    if (!mon || !GetMonitorInfoW(mon, &mi)) {
+        mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if (!GetMonitorInfoW(mon, &mi)) return false;
+    }
+    *work = mi.rcWork;
+    return true;
+}
+
 static HFONT make_ui_font(UINT dpi) {
     NONCLIENTMETRICSW ncm;
     ncm.cbSize = sizeof ncm;
@@ -95,6 +106,8 @@ static void app_persist(void) {
 static void alert_show(void);
 static void notify_alert(void);
 static void show_settings(void);
+static void alert_anchor(HWND hwnd, HMONITOR mon, UINT flags);
+static void settings_anchor(HWND hwnd, HMONITOR mon, UINT flags);
 
 static void app_emit_alert(void) {
     if (g_p.settings.sound) {
@@ -217,21 +230,36 @@ static void tray_remove(void) {
     Shell_NotifyIconW(NIM_DELETE, &g_nid);
 }
 
+static void panel_anchor(HWND hwnd, HMONITOR mon, UINT flags) {
+    RECT work;
+    if (!monitor_work_rect(hwnd, mon, &work)) return;
+    int margin = S(hwnd, 12);
+    int w = S(hwnd, PANEL_W);
+    int h = S(hwnd, PANEL_H);
+    SetWindowPos(hwnd, HWND_TOPMOST,
+                 work.right - w - margin, work.bottom - h - margin,
+                 w, h, flags);
+}
+
 static void panel_show(void) {
     app_refresh();
     POINT pt;
     GetCursorPos(&pt);
-    MONITORINFO mi;
-    mi.cbSize = sizeof mi;
-    if (!GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi)) return;
+    HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    RECT work;
+    if (!monitor_work_rect(g_panel, mon, &work)) return;
 
-    RECT work = mi.rcWork;
     int margin = S(g_panel, 12);
     int w = S(g_panel, PANEL_W);
     int h = S(g_panel, PANEL_H);
+    UINT dpi_before = GetDpiForWindow(g_panel);
     SetWindowPos(g_panel, HWND_TOPMOST,
                  work.right - w - margin, work.bottom - h - margin, w, h,
                  SWP_SHOWWINDOW);
+    /* The move may land on a monitor with a different DPI; re-anchor with
+       the window's current DPI (WM_DPICHANGED also re-anchors). */
+    if (GetDpiForWindow(g_panel) != dpi_before)
+        panel_anchor(g_panel, mon, SWP_SHOWWINDOW);
     SetForegroundWindow(g_panel);
     SetFocus(g_panel);
 }
@@ -423,6 +451,16 @@ static void alert_outer_size(HWND ref, int *out_w, int *out_h) {
     *out_h = r.bottom - r.top;
 }
 
+static void alert_anchor(HWND hwnd, HMONITOR mon, UINT flags) {
+    RECT work;
+    if (!monitor_work_rect(hwnd, mon, &work)) return;
+    int w, h;
+    alert_outer_size(hwnd, &w, &h);
+    int x = work.left + (work.right - work.left - w) / 2;
+    int y = work.top + (work.bottom - work.top - h) / 2;
+    SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, flags);
+}
+
 static void alert_layout(void) {
     int m = S(g_alert, 16);
     int cw = S(g_alert, ALERT_W);
@@ -498,18 +536,23 @@ static void alert_show(void) {
 
     int w, h;
     alert_outer_size(g_alert, &w, &h);
+    UINT dpi_before = GetDpiForWindow(g_alert);
     int x = 0, y = 0;
     POINT pt = {0, 0};
     GetCursorPos(&pt);
-    MONITORINFO mi;
-    mi.cbSize = sizeof mi;
-    if (GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi)) {
-        x = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - w) / 2;
-        y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - h) / 2;
+    HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    RECT work;
+    if (monitor_work_rect(g_alert, mon, &work)) {
+        x = work.left + (work.right - work.left - w) / 2;
+        y = work.top + (work.bottom - work.top - h) / 2;
     }
 
     ShowWindow(g_alert, SW_SHOWNORMAL);
     SetWindowPos(g_alert, HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW);
+    /* The move may land on a monitor with a different DPI; re-center with
+       the window's current DPI (WM_DPICHANGED also re-centers). */
+    if (GetDpiForWindow(g_alert) != dpi_before)
+        alert_anchor(g_alert, mon, SWP_NOACTIVATE);
 
     DWORD fg_thread = GetWindowThreadProcessId(GetForegroundWindow(), NULL);
     DWORD cur_thread = GetCurrentThreadId();
@@ -574,15 +617,9 @@ static LRESULT CALLBACK alert_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         return 0;
 
     case WM_DPICHANGED: {
-        RECT *r = (RECT *)lParam;
-        SetWindowPos(hwnd, NULL, r->left, r->top, r->right - r->left,
-                     r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
         alert_apply_fonts(hwnd);
-        int w, h;
-        alert_outer_size(hwnd, &w, &h);
-        SetWindowPos(hwnd, NULL, r->left, r->top, w, h,
-                     SWP_NOZORDER | SWP_NOACTIVATE);
         alert_layout();
+        alert_anchor(hwnd, NULL, SWP_NOACTIVATE);
         return 0;
     }
 
@@ -619,6 +656,16 @@ static void settings_outer_size(HWND ref, int *out_w, int *out_h) {
                        WS_EX_TOOLWINDOW);
     *out_w = r.right - r.left;
     *out_h = r.bottom - r.top;
+}
+
+static void settings_anchor(HWND hwnd, HMONITOR mon, UINT flags) {
+    RECT work;
+    if (!monitor_work_rect(hwnd, mon, &work)) return;
+    int w, h;
+    settings_outer_size(hwnd, &w, &h);
+    int x = work.left + (work.right - work.left - w) / 2;
+    int y = work.top + (work.bottom - work.top - h) / 2;
+    SetWindowPos(hwnd, NULL, x, y, w, h, flags);
 }
 
 static void settings_layout(void) {
@@ -711,18 +758,23 @@ static void show_settings(void) {
 
     int w, h;
     settings_outer_size(g_settings, &w, &h);
+    UINT dpi_before = GetDpiForWindow(g_settings);
     int x = 0, y = 0;
     POINT pt = {0, 0};
     GetCursorPos(&pt);
-    MONITORINFO mi;
-    mi.cbSize = sizeof mi;
-    if (GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi)) {
-        x = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - w) / 2;
-        y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - h) / 2;
+    HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    RECT work;
+    if (monitor_work_rect(g_settings, mon, &work)) {
+        x = work.left + (work.right - work.left - w) / 2;
+        y = work.top + (work.bottom - work.top - h) / 2;
     }
 
     SetWindowPos(g_settings, NULL, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
     ShowWindow(g_settings, SW_SHOWNORMAL);
+    /* The move may land on a monitor with a different DPI; re-center with
+       the window's current DPI (WM_DPICHANGED also re-centers). */
+    if (GetDpiForWindow(g_settings) != dpi_before)
+        settings_anchor(g_settings, mon, SWP_NOZORDER | SWP_NOACTIVATE);
     SetForegroundWindow(g_settings);
     SetFocus(GetDlgItem(g_settings, IDC_SET_WORK));
 }
@@ -749,15 +801,9 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         return 0;
 
     case WM_DPICHANGED: {
-        RECT *r = (RECT *)lParam;
-        SetWindowPos(hwnd, NULL, r->left, r->top, r->right - r->left,
-                     r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
         settings_apply_fonts(hwnd);
-        int w, h;
-        settings_outer_size(hwnd, &w, &h);
-        SetWindowPos(hwnd, NULL, r->left, r->top, w, h,
-                     SWP_NOZORDER | SWP_NOACTIVATE);
         settings_layout();
+        settings_anchor(hwnd, NULL, SWP_NOZORDER | SWP_NOACTIVATE);
         return 0;
     }
 
@@ -798,11 +844,9 @@ static LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         return 0;
 
     case WM_DPICHANGED: {
-        RECT *r = (RECT *)lParam;
-        SetWindowPos(hwnd, NULL, r->left, r->top, r->right - r->left,
-                     r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
         panel_apply_fonts(hwnd);
         panel_layout();
+        panel_anchor(hwnd, NULL, SWP_NOACTIVATE);
         return 0;
     }
 
