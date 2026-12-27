@@ -8,6 +8,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <stdio.h>
+#include <wchar.h>
 #include "logic.h"
 #include "settings.h"
 #include "resource.h"
@@ -24,6 +25,13 @@
 #define PANEL_H 200
 #define ALERT_W 300
 #define ALERT_H 180
+#define SETTINGS_W 320
+#define SETTINGS_H 280
+
+#define IDC_SET_LABEL_WORK  1311
+#define IDC_SET_LABEL_SHORT 1312
+#define IDC_SET_LABEL_LONG  1313
+#define IDC_SET_LABEL_EVERY 1314
 
 static HINSTANCE g_hInst;
 static Pomodoro g_p;
@@ -48,6 +56,7 @@ static void app_persist(void) {
 
 static void alert_show(void);
 static void notify_alert(void);
+static void show_settings(void);
 
 static void app_emit_alert(void) {
     if (g_p.settings.sound) {
@@ -196,6 +205,21 @@ static void panel_hide(void) {
     }
 }
 
+static int read_setting_int(HWND dlg, int id, int fallback) {
+    wchar_t text[32];
+    text[0] = L'\0';
+    GetWindowTextW(GetDlgItem(dlg, id), text, ARRAYSIZE(text));
+    bool has_digit = false;
+    for (const wchar_t *p = text; *p; p++) {
+        if (*p >= L'0' && *p <= L'9') {
+            has_digit = true;
+            break;
+        }
+    }
+    if (!has_digit) return fallback;
+    return (int)wcstol(text, NULL, 10);
+}
+
 static void handle_command(UINT id) {
     int64_t now = (int64_t)GetTickCount64();
     switch (id) {
@@ -223,6 +247,28 @@ static void handle_command(UINT id) {
         break;
     case IDC_PANEL_CLOSE:
         panel_hide();
+        break;
+    case IDC_PANEL_SETTINGS:
+        show_settings();
+        break;
+    case IDC_SET_SAVE: {
+        Settings ns = g_p.settings;
+        ns.work_minutes = read_setting_int(g_settings, IDC_SET_WORK, ns.work_minutes);
+        ns.short_break_minutes = read_setting_int(g_settings, IDC_SET_SHORT, ns.short_break_minutes);
+        ns.long_break_minutes = read_setting_int(g_settings, IDC_SET_LONG, ns.long_break_minutes);
+        ns.long_break_every = read_setting_int(g_settings, IDC_SET_EVERY, ns.long_break_every);
+        logic_clamp_settings(&ns);
+        ns.alert_mode = IsDlgButtonChecked(g_settings, IDC_SET_MODE_NOTIFY) == BST_CHECKED
+                            ? ALERT_NOTIFICATION : ALERT_WINDOW;
+        ns.sound = IsDlgButtonChecked(g_settings, IDC_SET_SOUND) == BST_CHECKED;
+        logic_set_settings(&g_p, &ns);
+        app_persist();
+        ShowWindow(g_settings, SW_HIDE);
+        app_refresh();
+        break;
+    }
+    case IDC_SET_CANCEL:
+        ShowWindow(g_settings, SW_HIDE);
         break;
     case IDC_ALERT_PRIMARY:
         logic_start(&g_p, now);
@@ -252,6 +298,9 @@ static void handle_menu_command(UINT id) {
         break;
     case IDM_RESET:
         handle_command(IDC_PANEL_RESET);
+        break;
+    case IDM_SETTINGS:
+        show_settings();
         break;
     case IDM_EXIT:
         tray_remove();
@@ -291,6 +340,8 @@ static void panel_layout(void) {
                m + S(g_panel, 178), S(g_panel, 116), S(g_panel, 58), S(g_panel, 28), TRUE);
     MoveWindow(GetDlgItem(g_panel, IDC_PANEL_SKIP),
                m, S(g_panel, 150), S(g_panel, 110), S(g_panel, 28), TRUE);
+    MoveWindow(GetDlgItem(g_panel, IDC_PANEL_SETTINGS),
+               right - S(g_panel, 56), S(g_panel, 150), S(g_panel, 56), S(g_panel, 28), TRUE);
 }
 
 static void panel_create_controls(HWND hwnd) {
@@ -303,6 +354,7 @@ static void panel_create_controls(HWND hwnd) {
     create_child(hwnd, L"BUTTON", IDC_PANEL_RESET, L"重置", BS_PUSHBUTTON);
     create_child(hwnd, L"BUTTON", IDC_PANEL_SNOOZE, L"+5 分钟", BS_PUSHBUTTON);
     create_child(hwnd, L"BUTTON", IDC_PANEL_SKIP, L"跳过休息", BS_PUSHBUTTON);
+    create_child(hwnd, L"BUTTON", IDC_PANEL_SETTINGS, L"设置", BS_PUSHBUTTON);
 }
 
 static void alert_outer_size(HWND ref, int *out_w, int *out_h) {
@@ -472,6 +524,152 @@ static LRESULT CALLBACK alert_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
+static void settings_outer_size(HWND ref, int *out_w, int *out_h) {
+    RECT r;
+    r.left = 0;
+    r.top = 0;
+    r.right = S(ref, SETTINGS_W);
+    r.bottom = S(ref, SETTINGS_H);
+    AdjustWindowRectEx(&r, WS_POPUP | WS_CAPTION | WS_SYSMENU, FALSE,
+                       WS_EX_TOOLWINDOW);
+    *out_w = r.right - r.left;
+    *out_h = r.bottom - r.top;
+}
+
+static void settings_layout(void) {
+    int m = S(g_settings, 16);
+    int cw = S(g_settings, SETTINGS_W);
+    int label_w = S(g_settings, 182);
+    int edit_x = m + S(g_settings, 186);
+    int edit_w = S(g_settings, 102);
+    int row_h = S(g_settings, 24);
+    int row_gap = S(g_settings, 32);
+
+    static const struct {
+        int label_id;
+        int edit_id;
+    } rows[4] = {
+        { IDC_SET_LABEL_WORK, IDC_SET_WORK },
+        { IDC_SET_LABEL_SHORT, IDC_SET_SHORT },
+        { IDC_SET_LABEL_LONG, IDC_SET_LONG },
+        { IDC_SET_LABEL_EVERY, IDC_SET_EVERY },
+    };
+    for (int i = 0; i < 4; i++) {
+        int y = S(g_settings, 16) + i * row_gap;
+        MoveWindow(GetDlgItem(g_settings, rows[i].label_id),
+                   m, y, label_w, row_h, TRUE);
+        MoveWindow(GetDlgItem(g_settings, rows[i].edit_id),
+                   edit_x, y, edit_w, row_h, TRUE);
+    }
+
+    int radio_y = S(g_settings, 160);
+    int radio_h = S(g_settings, 22);
+    MoveWindow(GetDlgItem(g_settings, IDC_SET_MODE_WINDOW),
+               m, radio_y, S(g_settings, 150), radio_h, TRUE);
+    MoveWindow(GetDlgItem(g_settings, IDC_SET_MODE_NOTIFY),
+               m + S(g_settings, 160), radio_y, S(g_settings, 110), radio_h, TRUE);
+    MoveWindow(GetDlgItem(g_settings, IDC_SET_SOUND),
+               m, S(g_settings, 190), S(g_settings, 120), radio_h, TRUE);
+
+    int save_w = S(g_settings, 88);
+    int cancel_w = S(g_settings, 80);
+    int gap = S(g_settings, 12);
+    int btn_x = (cw - (save_w + cancel_w + gap)) / 2;
+    int btn_y = S(g_settings, 234);
+    int btn_h = S(g_settings, 30);
+    MoveWindow(GetDlgItem(g_settings, IDC_SET_SAVE),
+               btn_x, btn_y, save_w, btn_h, TRUE);
+    MoveWindow(GetDlgItem(g_settings, IDC_SET_CANCEL),
+               btn_x + save_w + gap, btn_y, cancel_w, btn_h, TRUE);
+}
+
+static void settings_create_controls(HWND hwnd) {
+    create_child(hwnd, L"STATIC", IDC_SET_LABEL_WORK, L"工作时长（分钟）", SS_LEFT);
+    create_child(hwnd, L"EDIT", IDC_SET_WORK, L"", ES_NUMBER | ES_AUTOHSCROLL);
+    create_child(hwnd, L"STATIC", IDC_SET_LABEL_SHORT, L"短休息时长（分钟）", SS_LEFT);
+    create_child(hwnd, L"EDIT", IDC_SET_SHORT, L"", ES_NUMBER | ES_AUTOHSCROLL);
+    create_child(hwnd, L"STATIC", IDC_SET_LABEL_LONG, L"长休息时长（分钟）", SS_LEFT);
+    create_child(hwnd, L"EDIT", IDC_SET_LONG, L"", ES_NUMBER | ES_AUTOHSCROLL);
+    create_child(hwnd, L"STATIC", IDC_SET_LABEL_EVERY, L"长休息间隔（每几个番茄）", SS_LEFT);
+    create_child(hwnd, L"EDIT", IDC_SET_EVERY, L"", ES_NUMBER | ES_AUTOHSCROLL);
+    create_child(hwnd, L"BUTTON", IDC_SET_MODE_WINDOW, L"醒目置顶窗口",
+                 BS_AUTORADIOBUTTON | WS_GROUP);
+    create_child(hwnd, L"BUTTON", IDC_SET_MODE_NOTIFY, L"系统通知",
+                 BS_AUTORADIOBUTTON);
+    create_child(hwnd, L"BUTTON", IDC_SET_SOUND, L"提示音", BS_AUTOCHECKBOX);
+    create_child(hwnd, L"BUTTON", IDC_SET_SAVE, L"保存", BS_DEFPUSHBUTTON);
+    create_child(hwnd, L"BUTTON", IDC_SET_CANCEL, L"取消", BS_PUSHBUTTON);
+}
+
+static void show_settings(void) {
+    if (!g_settings) return;
+    if (IsWindowVisible(g_settings)) {
+        SetForegroundWindow(g_settings);
+        return;
+    }
+
+    wchar_t buf[16];
+    swprintf(buf, ARRAYSIZE(buf), L"%d", g_p.settings.work_minutes);
+    SetDlgItemTextW(g_settings, IDC_SET_WORK, buf);
+    swprintf(buf, ARRAYSIZE(buf), L"%d", g_p.settings.short_break_minutes);
+    SetDlgItemTextW(g_settings, IDC_SET_SHORT, buf);
+    swprintf(buf, ARRAYSIZE(buf), L"%d", g_p.settings.long_break_minutes);
+    SetDlgItemTextW(g_settings, IDC_SET_LONG, buf);
+    swprintf(buf, ARRAYSIZE(buf), L"%d", g_p.settings.long_break_every);
+    SetDlgItemTextW(g_settings, IDC_SET_EVERY, buf);
+
+    CheckRadioButton(g_settings, IDC_SET_MODE_WINDOW, IDC_SET_MODE_NOTIFY,
+                     g_p.settings.alert_mode == ALERT_NOTIFICATION
+                         ? IDC_SET_MODE_NOTIFY : IDC_SET_MODE_WINDOW);
+    SendDlgItemMessageW(g_settings, IDC_SET_SOUND, BM_SETCHECK,
+                        g_p.settings.sound ? BST_CHECKED : BST_UNCHECKED, 0);
+
+    int w, h;
+    settings_outer_size(g_settings, &w, &h);
+    int x = 0, y = 0;
+    POINT pt = {0, 0};
+    GetCursorPos(&pt);
+    MONITORINFO mi;
+    mi.cbSize = sizeof mi;
+    if (GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi)) {
+        x = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - w) / 2;
+        y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - h) / 2;
+    }
+
+    SetWindowPos(g_settings, NULL, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    ShowWindow(g_settings, SW_SHOWNORMAL);
+    SetForegroundWindow(g_settings);
+    SetFocus(GetDlgItem(g_settings, IDC_SET_WORK));
+}
+
+static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+    case WM_CREATE:
+        g_settings = hwnd;
+        settings_create_controls(hwnd);
+        settings_layout();
+        return 0;
+
+    case WM_CLOSE:
+        ShowWindow(hwnd, SW_HIDE);
+        return 0;
+
+    case WM_COMMAND:
+        if (HIWORD(wParam) == 0) {
+            UINT id = LOWORD(wParam);
+            if (id >= 1001 && id <= 1005) handle_menu_command(id);
+            else if (id >= 1100) handle_command(id);
+        }
+        return 0;
+
+    case WM_DESTROY:
+        g_settings = NULL;
+        return 0;
+    }
+
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
 static LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (g_msgTaskbarCreated && msg == g_msgTaskbarCreated) {
         tray_add();
@@ -513,6 +711,7 @@ static LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
                 AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
                 AppendMenuW(menu, MF_STRING, IDM_TOGGLE, L"开始·暂停");
                 AppendMenuW(menu, MF_STRING, IDM_RESET, L"重置");
+                AppendMenuW(menu, MF_STRING, IDM_SETTINGS, L"设置");
                 AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
                 AppendMenuW(menu, MF_STRING, IDM_EXIT, L"退出");
                 POINT pt;
@@ -574,7 +773,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
     (void)hPrevInstance;
     (void)lpCmdLine;
     (void)nCmdShow;
-    (void)g_settings;
     g_hInst = hInstance;
 
     char today[11];
@@ -629,6 +827,27 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
     g_alert = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, ALERT_CLASS, L"番茄钟",
                               WS_POPUP | WS_CAPTION | WS_SYSMENU,
                               0, 0, aw, ah, NULL, NULL, g_hInst, NULL);
+
+    WNDCLASSEXW sc;
+    sc.cbSize = sizeof sc;
+    sc.style = 0;
+    sc.lpfnWndProc = settings_proc;
+    sc.cbClsExtra = 0;
+    sc.cbWndExtra = 0;
+    sc.hInstance = g_hInst;
+    sc.hIcon = g_hIcon;
+    sc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+    sc.hbrBackground = (HBRUSH)(INT_PTR)(COLOR_WINDOW + 1);
+    sc.lpszMenuName = NULL;
+    sc.lpszClassName = SETTINGS_CLASS;
+    sc.hIconSm = NULL;
+    RegisterClassExW(&sc);
+
+    int sw, sh;
+    settings_outer_size(g_panel, &sw, &sh);
+    g_settings = CreateWindowExW(WS_EX_TOOLWINDOW, SETTINGS_CLASS, L"设置",
+                                 WS_POPUP | WS_CAPTION | WS_SYSMENU,
+                                 0, 0, sw, sh, NULL, NULL, g_hInst, NULL);
 
     g_msgTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     tray_add();
