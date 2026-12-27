@@ -7,7 +7,10 @@ build:
 	@mkdir -p build
 build/test_logic.exe: tests/test_logic.c src/logic.c src/logic.h | build
 	$(WINCC) $(CFLAGS) tests/test_logic.c src/logic.c -o $@
-test: build/test_logic.exe
+build/test_settings.exe: tests/test_settings.c src/settings.c src/settings.h src/logic.c src/logic.h | build
+	$(WINCC) $(CFLAGS) tests/test_settings.c src/settings.c src/logic.c -o $@
+test: build/test_logic.exe build/test_settings.exe
 	./build/test_logic.exe
+	./build/test_settings.exe
 clean:
 	rm -rf build
