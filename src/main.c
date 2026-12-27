@@ -39,6 +39,9 @@ static HWND g_panel, g_alert, g_settings;
 static HICON g_hIcon;
 static NOTIFYICONDATAW g_nid;
 static UINT g_msgTaskbarCreated;
+static HFONT g_panel_font, g_panel_big;
+static HFONT g_alert_font, g_alert_big;
+static HFONT g_settings_font;
 
 static void today_string(char out[11]) {
     SYSTEMTIME st;
@@ -48,6 +51,41 @@ static void today_string(char out[11]) {
 
 static int S(HWND hwnd, int px) {
     return MulDiv(px, (int)GetDpiForWindow(hwnd), 96);
+}
+
+static HFONT make_ui_font(UINT dpi) {
+    NONCLIENTMETRICSW ncm;
+    ncm.cbSize = sizeof ncm;
+    LOGFONTW lf;
+    if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof ncm, &ncm, 0)) {
+        lf = ncm.lfMessageFont;
+        UINT sys_dpi = GetDpiForSystem();
+        if (sys_dpi == 0) sys_dpi = 96;
+        lf.lfHeight = MulDiv(lf.lfHeight, (int)dpi, (int)sys_dpi);
+    } else {
+        ZeroMemory(&lf, sizeof lf);
+        lf.lfHeight = -MulDiv(12, (int)dpi, 96);
+        lf.lfWeight = FW_NORMAL;
+        lstrcpynW(lf.lfFaceName, L"Segoe UI", ARRAYSIZE(lf.lfFaceName));
+    }
+    return CreateFontIndirectW(&lf);
+}
+
+static HFONT make_big_font(UINT dpi) {
+    LOGFONTW lf;
+    ZeroMemory(&lf, sizeof lf);
+    lf.lfHeight = -MulDiv(34, (int)dpi, 96);
+    lf.lfWeight = FW_SEMIBOLD;
+    lf.lfQuality = CLEARTYPE_QUALITY;
+    lstrcpynW(lf.lfFaceName, L"Segoe UI", ARRAYSIZE(lf.lfFaceName));
+    return CreateFontIndirectW(&lf);
+}
+
+static void set_children_font(HWND parent, HFONT ui, HFONT big, int big_id) {
+    for (HWND c = GetWindow(parent, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) {
+        HFONT f = (big_id != 0 && GetDlgCtrlID(c) == big_id && big) ? big : ui;
+        SendMessageW(c, WM_SETFONT, (WPARAM)f, TRUE);
+    }
 }
 
 static void app_persist(void) {
@@ -357,6 +395,22 @@ static void panel_create_controls(HWND hwnd) {
     create_child(hwnd, L"BUTTON", IDC_PANEL_SETTINGS, L"设置", BS_PUSHBUTTON);
 }
 
+static void panel_apply_fonts(HWND hwnd) {
+    if (g_panel_font) DeleteObject(g_panel_font);
+    if (g_panel_big) DeleteObject(g_panel_big);
+    UINT dpi = GetDpiForWindow(hwnd);
+    g_panel_font = make_ui_font(dpi);
+    g_panel_big = make_big_font(dpi);
+    set_children_font(hwnd, g_panel_font, g_panel_big, IDC_PANEL_TIME);
+}
+
+static void panel_destroy_fonts(void) {
+    if (g_panel_font) DeleteObject(g_panel_font);
+    if (g_panel_big) DeleteObject(g_panel_big);
+    g_panel_font = NULL;
+    g_panel_big = NULL;
+}
+
 static void alert_outer_size(HWND ref, int *out_w, int *out_h) {
     RECT r;
     r.left = 0;
@@ -494,13 +548,43 @@ static void notify_alert(void) {
     Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
 
+static void alert_apply_fonts(HWND hwnd) {
+    if (g_alert_font) DeleteObject(g_alert_font);
+    if (g_alert_big) DeleteObject(g_alert_big);
+    UINT dpi = GetDpiForWindow(hwnd);
+    g_alert_font = make_ui_font(dpi);
+    g_alert_big = make_big_font(dpi);
+    set_children_font(hwnd, g_alert_font, g_alert_big, IDC_ALERT_TIME);
+}
+
+static void alert_destroy_fonts(void) {
+    if (g_alert_font) DeleteObject(g_alert_font);
+    if (g_alert_big) DeleteObject(g_alert_big);
+    g_alert_font = NULL;
+    g_alert_big = NULL;
+}
+
 static LRESULT CALLBACK alert_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
     case WM_CREATE:
         g_alert = hwnd;
         alert_create_controls(hwnd);
+        alert_apply_fonts(hwnd);
         alert_layout();
         return 0;
+
+    case WM_DPICHANGED: {
+        RECT *r = (RECT *)lParam;
+        SetWindowPos(hwnd, NULL, r->left, r->top, r->right - r->left,
+                     r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        alert_apply_fonts(hwnd);
+        int w, h;
+        alert_outer_size(hwnd, &w, &h);
+        SetWindowPos(hwnd, NULL, r->left, r->top, w, h,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        alert_layout();
+        return 0;
+    }
 
     case WM_CLOSE:
         logic_dismiss_alert(&g_p);
@@ -517,6 +601,7 @@ static LRESULT CALLBACK alert_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         return 0;
 
     case WM_DESTROY:
+        alert_destroy_fonts();
         g_alert = NULL;
         return 0;
     }
@@ -642,13 +727,39 @@ static void show_settings(void) {
     SetFocus(GetDlgItem(g_settings, IDC_SET_WORK));
 }
 
+static void settings_apply_fonts(HWND hwnd) {
+    if (g_settings_font) DeleteObject(g_settings_font);
+    UINT dpi = GetDpiForWindow(hwnd);
+    g_settings_font = make_ui_font(dpi);
+    set_children_font(hwnd, g_settings_font, NULL, 0);
+}
+
+static void settings_destroy_fonts(void) {
+    if (g_settings_font) DeleteObject(g_settings_font);
+    g_settings_font = NULL;
+}
+
 static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
     case WM_CREATE:
         g_settings = hwnd;
         settings_create_controls(hwnd);
+        settings_apply_fonts(hwnd);
         settings_layout();
         return 0;
+
+    case WM_DPICHANGED: {
+        RECT *r = (RECT *)lParam;
+        SetWindowPos(hwnd, NULL, r->left, r->top, r->right - r->left,
+                     r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        settings_apply_fonts(hwnd);
+        int w, h;
+        settings_outer_size(hwnd, &w, &h);
+        SetWindowPos(hwnd, NULL, r->left, r->top, w, h,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        settings_layout();
+        return 0;
+    }
 
     case WM_CLOSE:
         ShowWindow(hwnd, SW_HIDE);
@@ -663,6 +774,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         return 0;
 
     case WM_DESTROY:
+        settings_destroy_fonts();
         g_settings = NULL;
         return 0;
     }
@@ -680,9 +792,19 @@ static LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     case WM_CREATE:
         g_panel = hwnd;
         panel_create_controls(hwnd);
+        panel_apply_fonts(hwnd);
         panel_layout();
         app_refresh();
         return 0;
+
+    case WM_DPICHANGED: {
+        RECT *r = (RECT *)lParam;
+        SetWindowPos(hwnd, NULL, r->left, r->top, r->right - r->left,
+                     r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        panel_apply_fonts(hwnd);
+        panel_layout();
+        return 0;
+    }
 
     case WM_TIMER:
         if (wParam == TIMER_ID_TICK) {
@@ -762,6 +884,7 @@ static LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         return 0;
 
     case WM_DESTROY:
+        panel_destroy_fonts();
         PostQuitMessage(0);
         return 0;
     }

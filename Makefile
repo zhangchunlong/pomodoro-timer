@@ -1,8 +1,9 @@
 ZIG ?= $(shell command -v zig 2>/dev/null || echo $(HOME)/.local/opt/zig-x86_64-linux-0.17.1/zig)
+PSH ?= $(shell command -v powershell.exe 2>/dev/null || echo /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe)
 WINCC := $(ZIG) cc -target x86_64-windows-gnu
 CFLAGS := -std=c11 -O2 -Wall -Wextra -finput-charset=UTF-8 -Isrc
 
-.PHONY: all test run clean
+.PHONY: all test smoke run clean
 .DEFAULT_GOAL := all
 build:
 	@mkdir -p build
@@ -16,6 +17,10 @@ test: build/test_logic.exe build/test_settings.exe
 	./build/test_logic.exe
 	./build/test_settings.exe
 all: build/PomodoroTimer.exe
+smoke: build/test_logic.exe build/test_settings.exe build/PomodoroTimer.exe
+	./build/test_logic.exe
+	./build/test_settings.exe
+	$(PSH) -NoProfile -ExecutionPolicy Bypass -File "$$(wslpath -w tools/smoke.ps1)" -ExePath "$$(wslpath -w build/PomodoroTimer.exe)"
 build/PomodoroTimer.exe: src/main.c src/logic.c src/settings.c build/app.res | build
 	$(WINCC) $(CFLAGS) -s -municode -Wl,--subsystem,windows \
 		src/main.c src/logic.c src/settings.c build/app.res \
