@@ -3,6 +3,7 @@ WINCC := $(ZIG) cc -target x86_64-windows-gnu
 CFLAGS := -std=c11 -O2 -Wall -Wextra -finput-charset=UTF-8 -Isrc
 
 .PHONY: all test run clean
+.DEFAULT_GOAL := all
 build:
 	@mkdir -p build
 build/app.res: src/app.rc src/app.manifest src/app.ico src/resource.h | build
@@ -14,5 +15,12 @@ build/test_settings.exe: tests/test_settings.c src/settings.c src/settings.h src
 test: build/test_logic.exe build/test_settings.exe
 	./build/test_logic.exe
 	./build/test_settings.exe
+all: build/PomodoroTimer.exe
+build/PomodoroTimer.exe: src/main.c src/logic.c src/settings.c build/app.res | build
+	$(WINCC) $(CFLAGS) -s -municode -Wl,--subsystem,windows \
+		src/main.c src/logic.c src/settings.c build/app.res \
+		-o $@ -luser32 -lgdi32 -lshell32 -lwinmm
+run: all
+	./build/PomodoroTimer.exe
 clean:
 	rm -rf build
