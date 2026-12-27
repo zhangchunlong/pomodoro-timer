@@ -38,6 +38,21 @@ static bool write_file_bytes(const wchar_t *rel, const char *data, DWORD len) {
     return ok && written == len;
 }
 
+static bool read_file_text(const wchar_t *rel, char *buf, DWORD cap) {
+    wchar_t path[MAX_PATH];
+    int n = swprintf(path, MAX_PATH, L"%ls\\%ls", g_root, rel);
+    if (n < 0 || n >= MAX_PATH) return false;
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD got = 0;
+    BOOL ok = ReadFile(h, buf, cap - 1, &got, NULL);
+    CloseHandle(h);
+    if (!ok) return false;
+    buf[got] = '\0';
+    return true;
+}
+
 static void remove_rel(const wchar_t *rel, bool is_dir) {
     wchar_t path[MAX_PATH];
     int n = swprintf(path, MAX_PATH, L"%ls\\%ls", g_root, rel);
@@ -48,7 +63,7 @@ static void remove_rel(const wchar_t *rel, bool is_dir) {
 
 static void remove_tree(void) {
     static const wchar_t *const subtests[] = {
-        L"missing", L"roundtrip", L"番茄 测试", L"corrupt", L"fail"
+        L"missing", L"roundtrip", L"rollover", L"番茄 测试", L"corrupt", L"fail"
     };
     for (size_t i = 0; i < sizeof subtests / sizeof subtests[0]; i++) {
         wchar_t rel[MAX_PATH];
@@ -95,6 +110,38 @@ static void test_roundtrip_and_day_change(void) {
     CHECK(strcmp(r.today_date, "2026-12-28") == 0 && r.settings.work_minutes == 40);
 }
 
+static void test_startup_rollover_persists(void) {
+    set_appdata(L"rollover");
+    make_dir(L"rollover");
+    make_dir(L"rollover\\PomodoroTimer");
+    const char *ini =
+        "[settings]\n"
+        "work_minutes=30\n"
+        "short_break_minutes=6\n"
+        "long_break_minutes=25\n"
+        "long_break_every=5\n"
+        "alert_mode=window\n"
+        "sound=1\n"
+        "[state]\n"
+        "today_date=2026-12-26\n"
+        "today_count=2\n"
+        "cycle_progress=3\n";
+    CHECK(write_file_bytes(L"rollover\\PomodoroTimer\\settings.ini", ini,
+                           (DWORD)strlen(ini)));
+    Pomodoro p;
+    CHECK(settings_load(&p, "2026-12-27"));
+    CHECK(p.today_count == 0 && p.cycle_progress == 0);
+    CHECK(strcmp(p.today_date, "2026-12-27") == 0 && p.settings.work_minutes == 30);
+    char disk[1024];
+    disk[0] = '\0';
+    CHECK(read_file_text(L"rollover\\PomodoroTimer\\settings.ini", disk, sizeof disk));
+    CHECK(strstr(disk, "today_date=2026-12-27") != NULL);
+    CHECK(strstr(disk, "today_date=2026-12-26") == NULL);
+    CHECK(strstr(disk, "today_count=0") != NULL);
+    CHECK(strstr(disk, "cycle_progress=0") != NULL);
+    CHECK(strstr(disk, "work_minutes=30") != NULL);
+}
+
 static void test_unicode_and_space_path(void) {
     set_appdata(L"番茄 测试");
     make_dir(L"番茄 测试");
@@ -135,6 +182,7 @@ int main(void) {
     set_appdata(NULL);
     test_load_missing_defaults();
     test_roundtrip_and_day_change();
+    test_startup_rollover_persists();
     test_unicode_and_space_path();
     test_corrupt_file();
     test_save_failure();

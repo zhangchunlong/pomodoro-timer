@@ -20,6 +20,9 @@ public static class SmokeWin32 {
     [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, EntryPoint = "SendMessageW")]
     public static extern IntPtr SendMessageText(IntPtr hWnd, uint Msg, IntPtr wParam, StringBuilder lParam);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, EntryPoint = "SendMessageW")]
+    public static extern IntPtr SendMessageString(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam);
+
     [DllImport("user32.dll", ExactSpelling = true)]
     public static extern bool IsWindowVisible(IntPtr hWnd);
 
@@ -36,6 +39,10 @@ public static class SmokeWin32 {
 
 $WM_COMMAND = 0x0111
 $WM_GETTEXT = 0x000D
+$WM_SETTEXT = 0x000C
+$WM_KEYDOWN = 0x0100
+$WM_APP_SHOW_PANEL = 0x8002
+$VK_ESCAPE = 0x1B
 $GWL_EXSTYLE = -20
 $WS_EX_TOPMOST = 0x00000008L
 
@@ -56,11 +63,24 @@ function Check {
     }
 }
 
+function Get-IniSetting {
+    param(
+        [string]$Text,
+        [string]$Key
+    )
+    $m = [regex]::Match($Text, "(?m)^" + [regex]::Escape($Key) + "=(.*?)\r?$")
+    if ($m.Success) { return $m.Groups[1].Value }
+    return ""
+}
+
 $origAppData = $env:APPDATA
 $tmp = Join-Path $env:TEMP ("pomodoro-smoke-" + [Guid]::NewGuid().ToString("N"))
+$iniPath = Join-Path $tmp "PomodoroTimer\settings.ini"
 $procName = [System.IO.Path]::GetFileNameWithoutExtension($ExePath)
 $proc = $null
 $proc2 = $null
+$warm = $null
+$warmPanel = [IntPtr]::Zero
 $startupMs = $null
 $workingSetKB = $null
 $privateKB = $null
@@ -95,6 +115,12 @@ function Stop-App {
 }
 
 try {
+    $staleProcs = @(Get-Process -Name $procName -ErrorAction SilentlyContinue)
+    $stalePanel = [SmokeWin32]::FindWindowW("PomodoroPanelWnd", [IntPtr]::Zero)
+    if ($staleProcs.Count -gt 0 -or $stalePanel.ToInt64() -ne 0) {
+        throw ("pre-flight: {0} is already running (processes={1}, panel=0x{2:X}); exit it before running smoke" -f $procName, $staleProcs.Count, $stalePanel.ToInt64())
+    }
+
     New-Item -ItemType Directory -Path (Join-Path $tmp "PomodoroTimer") -Force | Out-Null
     $ini = @(
         "[settings]",
@@ -106,10 +132,11 @@ try {
         "sound=0"
     ) -join "`r`n"
     [System.IO.File]::WriteAllText(
-        (Join-Path $tmp "PomodoroTimer\settings.ini"),
+        $iniPath,
         $ini + "`r`n",
         (New-Object System.Text.ASCIIEncoding)
     )
+    $iniOriginal = [System.IO.File]::ReadAllText($iniPath)
     $env:APPDATA = $tmp
 
     $exeBytes = (Get-Item -LiteralPath $ExePath).Length
@@ -131,6 +158,7 @@ try {
     }
     Stop-App $warm $warmPanel
     $warm = $null
+    $warmPanel = [IntPtr]::Zero
 
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $proc = Start-App
@@ -168,6 +196,25 @@ try {
     $timeText = $sb.ToString()
     Check ($timeText -match '^00:5\d$') "countdown text matches ^00:5\d$" ("text=$timeText")
 
+    # Esc must collapse the panel when the WM_KEYDOWN is dispatched to a child
+    # control (as happens after any panel button click moves focus to it).
+    [void][SmokeWin32]::PostMessageW($panel, $WM_APP_SHOW_PANEL, [IntPtr]::Zero, [IntPtr]::Zero)
+    $swEsc = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($swEsc.ElapsedMilliseconds -lt 2000 -and -not ([SmokeWin32]::IsWindowVisible($panel))) {
+        Start-Sleep -Milliseconds 20
+    }
+    Check ([SmokeWin32]::IsWindowVisible($panel)) "panel visible after WM_APP_SHOW_PANEL"
+    $primaryBtn = [SmokeWin32]::GetDlgItem($panel, 1104)
+    [void][SmokeWin32]::PostMessageW($primaryBtn, $WM_KEYDOWN, [IntPtr]$VK_ESCAPE, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 300
+    Check (-not ([SmokeWin32]::IsWindowVisible($panel))) "Esc on focused child button hides panel"
+    [void][SmokeWin32]::PostMessageW($panel, $WM_APP_SHOW_PANEL, [IntPtr]::Zero, [IntPtr]::Zero)
+    $swEsc2 = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($swEsc2.ElapsedMilliseconds -lt 2000 -and -not ([SmokeWin32]::IsWindowVisible($panel))) {
+        Start-Sleep -Milliseconds 20
+    }
+    Check ([SmokeWin32]::IsWindowVisible($panel)) "panel visible again after re-show"
+
     $alert = [IntPtr]::Zero
     $swAlert = [System.Diagnostics.Stopwatch]::StartNew()
     while ($swAlert.ElapsedMilliseconds -lt 70000) {
@@ -189,6 +236,27 @@ try {
         Check $vis "alert window visible"
         Check $topmost "alert window WS_EX_TOPMOST" ("exstyle=0x{0:X}" -f $exStyle)
         Check $isForeground "alert window foreground" ("fg=0x{0:X} alert=0x{1:X}" -f $fg.ToInt64(), $alert.ToInt64())
+
+        # Settings opened while the alert is on screen must be topmost above it.
+        [void][SmokeWin32]::PostMessageW($panel, $WM_COMMAND, [IntPtr]1004, [IntPtr]::Zero)
+        $settings = [IntPtr]::Zero
+        $swSet = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($swSet.ElapsedMilliseconds -lt 3000) {
+            $h = [SmokeWin32]::FindWindowW("PomodoroSettingsWnd", [IntPtr]::Zero)
+            if ($h.ToInt64() -ne 0 -and [SmokeWin32]::IsWindowVisible($h)) {
+                $settings = $h
+                break
+            }
+            Start-Sleep -Milliseconds 50
+        }
+        Check ($settings.ToInt64() -ne 0) "settings window visible over alert after command 1004"
+        if ($settings.ToInt64() -ne 0) {
+            $setExStyle = [SmokeWin32]::GetWindowLongPtrW($settings, $GWL_EXSTYLE).ToInt64()
+            Check ((($setExStyle -band $WS_EX_TOPMOST) -ne 0)) "settings window WS_EX_TOPMOST over alert" ("exstyle=0x{0:X}" -f $setExStyle)
+            [void][SmokeWin32]::PostMessageW($settings, $WM_COMMAND, [IntPtr]1309, [IntPtr]::Zero)
+            Start-Sleep -Milliseconds 400
+            Check (-not ([SmokeWin32]::IsWindowVisible($settings))) "settings hidden after cancel over alert"
+        }
 
         [void][SmokeWin32]::PostMessageW($alert, $WM_COMMAND, [IntPtr]1204, [IntPtr]::Zero)
         Start-Sleep -Milliseconds 500
@@ -212,10 +280,40 @@ try {
         Start-Sleep -Milliseconds 400
         Check (-not ([SmokeWin32]::IsWindowVisible($settings))) "settings hidden after cancel command 1309"
     }
+
+    # Settings save round-trip via UI (last, so the 1-minute timing above is intact).
+    [void][SmokeWin32]::PostMessageW($panel, $WM_COMMAND, [IntPtr]1004, [IntPtr]::Zero)
+    $settings = [IntPtr]::Zero
+    $swSet = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($swSet.ElapsedMilliseconds -lt 3000) {
+        $h = [SmokeWin32]::FindWindowW("PomodoroSettingsWnd", [IntPtr]::Zero)
+        if ($h.ToInt64() -ne 0 -and [SmokeWin32]::IsWindowVisible($h)) {
+            $settings = $h
+            break
+        }
+        Start-Sleep -Milliseconds 50
+    }
+    Check ($settings.ToInt64() -ne 0) "settings window visible for save round-trip"
+    if ($settings.ToInt64() -ne 0) {
+        $workEdit = [SmokeWin32]::GetDlgItem($settings, 1301)
+        [void][SmokeWin32]::SendMessageString($workEdit, $WM_SETTEXT, [IntPtr]::Zero, "999")
+        [void][SmokeWin32]::PostMessageW($settings, $WM_COMMAND, [IntPtr]1308, [IntPtr]::Zero)
+        Start-Sleep -Milliseconds 500
+        Check (-not ([SmokeWin32]::IsWindowVisible($settings))) "settings hidden after save command 1308"
+        $savedIni = [System.IO.File]::ReadAllText($iniPath)
+        $savedWork = Get-IniSetting $savedIni "work_minutes"
+        Check ($savedWork -eq "180") "settings save clamps work_minutes to 180" ("work_minutes=$savedWork")
+        foreach ($key in @("short_break_minutes", "long_break_minutes", "long_break_every", "alert_mode", "sound")) {
+            $expected = Get-IniSetting $iniOriginal $key
+            $actual = Get-IniSetting $savedIni $key
+            Check ($actual -eq $expected) ("settings save keeps " + $key) ("$key=$actual expected=$expected")
+        }
+    }
 } catch {
     Write-Host ("ERROR: " + $_.Exception.Message)
     $script:failed = $true
 } finally {
+    Stop-App $warm $warmPanel
     Stop-App $proc $panel
     Stop-App $proc2 ([IntPtr]::Zero)
     $env:APPDATA = $origAppData

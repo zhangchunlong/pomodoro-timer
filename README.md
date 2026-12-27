@@ -95,7 +95,7 @@ make clean    # 清理 build/
 `make test` 交叉编译并运行两个控制台测试程序（通过 WSL 互操作运行）：
 
 - `build/test_logic.exe`：123 checks, 0 failures — 状态机转换、计时推算、长/短休息判定、跳过规则、+5 分钟只提醒一次、暂停/继续/重置、跨天归零、周期进度持久化、ini 解析与钳制、`mm:ss` 格式化。
-- `build/test_settings.exe`：17 checks, 0 failures — 配置读写、路径与非法/缺失条目处理等。
+- `build/test_settings.exe`：27 checks, 0 failures — 配置读写、路径与非法/缺失条目处理、启动时跨天归零写盘等。
 
 ### 冒烟测试
 

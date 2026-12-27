@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <stdio.h>
+#include <string.h>
 #include "settings.h"
 
 #define APPDATA_LIMIT 1024
@@ -53,6 +54,12 @@ bool settings_load(Pomodoro *p, const char *today) {
     int count = 0, progress = 0;
     logic_parse_saved_state(text, date, &count, &progress);
     logic_restore_state(p, date, count, progress, today);
+    /* logic_restore_state zeroes the day's counters via logic_check_date when
+       the saved date differs from today (including a missing/empty date);
+       persist that rollover immediately as the spec requires. */
+    char today10[11];
+    snprintf(today10, sizeof today10, "%.10s", today);
+    if (ok && strcmp(date, today10) != 0) settings_save(p);
     return ok;
 }
 

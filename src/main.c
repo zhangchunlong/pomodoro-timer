@@ -301,6 +301,7 @@ static void handle_command(UINT id) {
         break;
     case IDC_PANEL_RESET:
         logic_reset(&g_p);
+        alert_hide();
         app_refresh();
         break;
     case IDC_PANEL_SNOOZE:
@@ -653,7 +654,7 @@ static void settings_outer_size(HWND ref, int *out_w, int *out_h) {
     r.right = S(ref, SETTINGS_W);
     r.bottom = S(ref, SETTINGS_H);
     AdjustWindowRectEx(&r, WS_POPUP | WS_CAPTION | WS_SYSMENU, FALSE,
-                       WS_EX_TOOLWINDOW);
+                       WS_EX_TOPMOST | WS_EX_TOOLWINDOW);
     *out_w = r.right - r.left;
     *out_h = r.bottom - r.top;
 }
@@ -665,7 +666,7 @@ static void settings_anchor(HWND hwnd, HMONITOR mon, UINT flags) {
     settings_outer_size(hwnd, &w, &h);
     int x = work.left + (work.right - work.left - w) / 2;
     int y = work.top + (work.bottom - work.top - h) / 2;
-    SetWindowPos(hwnd, NULL, x, y, w, h, flags);
+    SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, flags);
 }
 
 static void settings_layout(void) {
@@ -769,12 +770,12 @@ static void show_settings(void) {
         y = work.top + (work.bottom - work.top - h) / 2;
     }
 
-    SetWindowPos(g_settings, NULL, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(g_settings, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
     ShowWindow(g_settings, SW_SHOWNORMAL);
     /* The move may land on a monitor with a different DPI; re-center with
        the window's current DPI (WM_DPICHANGED also re-centers). */
     if (GetDpiForWindow(g_settings) != dpi_before)
-        settings_anchor(g_settings, mon, SWP_NOZORDER | SWP_NOACTIVATE);
+        settings_anchor(g_settings, mon, SWP_NOACTIVATE);
     SetForegroundWindow(g_settings);
     SetFocus(GetDlgItem(g_settings, IDC_SET_WORK));
 }
@@ -803,7 +804,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     case WM_DPICHANGED: {
         settings_apply_fonts(hwnd);
         settings_layout();
-        settings_anchor(hwnd, NULL, SWP_NOZORDER | SWP_NOACTIVATE);
+        settings_anchor(hwnd, NULL, SWP_NOACTIVATE);
         return 0;
     }
 
@@ -1012,7 +1013,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
 
     int sw, sh;
     settings_outer_size(g_panel, &sw, &sh);
-    g_settings = CreateWindowExW(WS_EX_TOOLWINDOW, SETTINGS_CLASS, L"设置",
+    g_settings = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, SETTINGS_CLASS, L"设置",
                                  WS_POPUP | WS_CAPTION | WS_SYSMENU,
                                  0, 0, sw, sh, NULL, NULL, g_hInst, NULL);
 
@@ -1022,6 +1023,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+        /* Esc closes the panel even when focus sits on a panel child button. */
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE &&
+            g_panel && IsWindowVisible(g_panel) &&
+            GetAncestor(msg.hwnd, GA_ROOT) == g_panel) {
+            panel_hide();
+            continue;
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }

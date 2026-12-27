@@ -21,7 +21,7 @@ smoke: build/test_logic.exe build/test_settings.exe build/PomodoroTimer.exe
 	./build/test_logic.exe
 	./build/test_settings.exe
 	$(PSH) -NoProfile -ExecutionPolicy Bypass -File "$$(wslpath -w tools/smoke.ps1)" -ExePath "$$(wslpath -w build/PomodoroTimer.exe)"
-build/PomodoroTimer.exe: src/main.c src/logic.c src/settings.c build/app.res | build
+build/PomodoroTimer.exe: src/main.c src/logic.c src/settings.c src/logic.h src/settings.h src/resource.h build/app.res | build
 	$(WINCC) $(CFLAGS) -s -municode -Wl,--subsystem,windows \
 		src/main.c src/logic.c src/settings.c build/app.res \
 		-o $@ -luser32 -lgdi32 -lshell32 -lwinmm
