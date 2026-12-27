@@ -251,6 +251,91 @@ static void test_restore_state(void) {
     CHECK(p.today_count == 0 && p.cycle_progress == 0);
 }
 
+static void test_serialize_settings_exact(void) {
+    Settings s; logic_default_settings(&s);
+    char buf[256];
+    int n = logic_serialize_settings(&s, buf, sizeof buf);
+    const char *want =
+        "[settings]\nwork_minutes=25\nshort_break_minutes=5\nlong_break_minutes=15\n"
+        "long_break_every=4\nalert_mode=window\nsound=1\n";
+    CHECK(strcmp(buf, want) == 0 && n == (int)strlen(want));
+}
+
+static void test_serialize_settings_notification_silent(void) {
+    Settings s = { 40, 7, 20, 3, ALERT_NOTIFICATION, false };
+    char buf[256];
+    logic_serialize_settings(&s, buf, sizeof buf);
+    CHECK(strstr(buf, "work_minutes=40\n") != NULL);
+    CHECK(strstr(buf, "alert_mode=notification\n") != NULL);
+    CHECK(strstr(buf, "sound=0\n") != NULL);
+}
+
+static void test_parse_settings_roundtrip(void) {
+    Settings in = { 40, 7, 20, 3, ALERT_NOTIFICATION, false }, out;
+    char buf[256];
+    logic_serialize_settings(&in, buf, sizeof buf);
+    logic_parse_settings(&out, buf);
+    CHECK(out.work_minutes == 40 && out.short_break_minutes == 7);
+    CHECK(out.long_break_minutes == 20 && out.long_break_every == 3);
+    CHECK(out.alert_mode == ALERT_NOTIFICATION && out.sound == false);
+}
+
+static void test_parse_settings_dirty(void) {
+    Settings s;
+    logic_parse_settings(&s, "");
+    CHECK(s.work_minutes == 25 && s.alert_mode == ALERT_WINDOW && s.sound == true);
+    const char *dirty =
+        "garbage line\r\n"
+        "[other]\r\nwork_minutes=99\r\n"
+        "[settings]\r\n; comment\r\n"
+        "work_minutes = 40 \r\n"
+        "short_break_minutes=-3\r\n"
+        "long_break_minutes=abc\r\n"
+        "long_break_every=999\r\n"
+        "alert_mode=bogus\r\n"
+        "sound=yes\r\n"
+        "unknown_key=1\r\n";
+    logic_parse_settings(&s, dirty);
+    CHECK(s.work_minutes == 40);
+    CHECK(s.short_break_minutes == 1);
+    CHECK(s.long_break_minutes == 15);
+    CHECK(s.long_break_every == 12);
+    CHECK(s.alert_mode == ALERT_WINDOW && s.sound == true);
+}
+
+static void test_parse_saved_state(void) {
+    const char *text =
+        "[settings]\nwork_minutes=50\n\n[state]\n"
+        "today_date=2026-12-27\ntoday_count=3\ncycle_progress=2\n";
+    char date[11]; int count = -1, prog = -1;
+    logic_parse_saved_state(text, date, &count, &prog);
+    CHECK(strcmp(date, "2026-12-27") == 0 && count == 3 && prog == 2);
+    logic_parse_saved_state("", date, &count, &prog);
+    CHECK(date[0] == '\0' && count == 0 && prog == 0);
+    logic_parse_saved_state(
+        "[state]\ntoday_date=2026-12-27\ntoday_count=-5\ncycle_progress=x\n",
+        date, &count, &prog);
+    CHECK(strcmp(date, "2026-12-27") == 0 && count == 0 && prog == 0);
+    logic_parse_saved_state(
+        "[state]\ntoday_date=2026-12-27\ntoday_count=1\ncycle_progress=-1\n",
+        date, &count, &prog);
+    CHECK(count == 1 && prog == 0);
+    logic_parse_saved_state(
+        "[state]\ntoday_date=bad\ntoday_count=2\ncycle_progress=1\n",
+        date, &count, &prog);
+    CHECK(date[0] == '\0');
+}
+
+static void test_serialize_state_exact(void) {
+    Pomodoro p = make_idle(4);
+    p.today_count = 2; p.cycle_progress = 1;
+    char buf[256];
+    int n = logic_serialize_state(&p, buf, sizeof buf);
+    const char *want =
+        "[state]\ntoday_date=2026-12-27\ntoday_count=2\ncycle_progress=1\n";
+    CHECK(strcmp(buf, want) == 0 && n == (int)strlen(want));
+}
+
 int main(void) {
     test_default_settings();
     test_clamp_settings();
@@ -271,6 +356,12 @@ int main(void) {
     test_check_date_resets_and_keeps_running();
     test_set_settings();
     test_restore_state();
+    test_serialize_settings_exact();
+    test_serialize_settings_notification_silent();
+    test_parse_settings_roundtrip();
+    test_parse_settings_dirty();
+    test_parse_saved_state();
+    test_serialize_state_exact();
     printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }
