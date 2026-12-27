@@ -74,7 +74,10 @@ static void panel_show(void) {
 }
 
 static void panel_hide(void) {
-    if (g_panel) ShowWindow(g_panel, SW_HIDE);
+    if (g_panel) {
+        ShowWindow(g_panel, SW_HIDE);
+        SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
+    }
 }
 
 static void handle_command(UINT id) {
@@ -213,6 +216,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
 
     g_msgTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     tray_add();
+    SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
