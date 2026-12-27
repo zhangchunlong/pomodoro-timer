@@ -1,0 +1,40 @@
+#ifndef RESOURCE_H
+#define RESOURCE_H
+
+#define IDI_APP 101
+
+#define IDM_SHOW_PANEL 1001
+#define IDM_TOGGLE     1002
+#define IDM_RESET      1003
+#define IDM_SETTINGS   1004
+#define IDM_EXIT       1005
+
+#define IDC_PANEL_TITLE    1101
+#define IDC_PANEL_STATE    1102
+#define IDC_PANEL_TIME     1103
+#define IDC_PANEL_PRIMARY  1104
+#define IDC_PANEL_RESET    1105
+#define IDC_PANEL_SNOOZE   1106
+#define IDC_PANEL_SKIP     1107
+#define IDC_PANEL_COUNT    1108
+#define IDC_PANEL_SETTINGS 1109
+#define IDC_PANEL_CLOSE    1110
+
+#define IDC_ALERT_TITLE    1201
+#define IDC_ALERT_SUBTITLE 1202
+#define IDC_ALERT_TIME     1203
+#define IDC_ALERT_PRIMARY  1204
+#define IDC_ALERT_SNOOZE   1205
+#define IDC_ALERT_SKIP     1206
+
+#define IDC_SET_WORK       1301
+#define IDC_SET_SHORT      1302
+#define IDC_SET_LONG       1303
+#define IDC_SET_EVERY      1304
+#define IDC_SET_MODE_WINDOW 1305
+#define IDC_SET_MODE_NOTIFY 1306
+#define IDC_SET_SOUND      1307
+#define IDC_SET_SAVE       1308
+#define IDC_SET_CANCEL     1309
+
+#endif

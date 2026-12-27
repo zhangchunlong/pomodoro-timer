@@ -5,6 +5,8 @@ CFLAGS := -std=c11 -O2 -Wall -Wextra -finput-charset=UTF-8 -Isrc
 .PHONY: all test run clean
 build:
 	@mkdir -p build
+build/app.res: src/app.rc src/app.manifest src/app.ico src/resource.h | build
+	cd src && $(ZIG) rc app.rc ../build/app.res
 build/test_logic.exe: tests/test_logic.c src/logic.c src/logic.h | build
 	$(WINCC) $(CFLAGS) tests/test_logic.c src/logic.c -o $@
 build/test_settings.exe: tests/test_settings.c src/settings.c src/settings.h src/logic.c src/logic.h | build
