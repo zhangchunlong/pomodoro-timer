@@ -23,11 +23,12 @@ typedef enum { ALERT_WINDOW = 0, ALERT_NOTIFICATION = 1 } AlertMode;
 typedef struct {
     int work_minutes; int short_break_minutes; int long_break_minutes; int long_break_every;
     AlertMode alert_mode; bool sound;
+    bool auto_start;       /* 到点自动开始下一段（默认开）；关则停在 ALERTING 等点击 */
 } Settings;
 
 typedef struct {
     Settings settings;
-    Phase phase;           /* 当前阶段；IDLE/ALERTING 时为等待开始的下一段 */
+    Phase phase;           /* 当前阶段；手动模式 IDLE/ALERTING 时为等待开始的下一段 */
     TimerState state;
     int64_t remaining_ms;  /* PAUSED/IDLE 时有效 */
     int64_t deadline_ms;   /* RUNNING 时有效 */

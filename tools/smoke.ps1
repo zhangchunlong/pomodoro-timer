@@ -23,6 +23,9 @@ public static class SmokeWin32 {
     [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, EntryPoint = "SendMessageW")]
     public static extern IntPtr SendMessageString(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam);
 
+    [DllImport("user32.dll", ExactSpelling = true, EntryPoint = "SendMessageW")]
+    public static extern IntPtr SendMessageValue(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
     [DllImport("user32.dll", ExactSpelling = true)]
     public static extern bool IsWindowVisible(IntPtr hWnd);
 
@@ -45,6 +48,9 @@ $WM_APP_SHOW_PANEL = 0x8002
 $VK_ESCAPE = 0x1B
 $GWL_EXSTYLE = -20
 $WS_EX_TOPMOST = 0x00000008L
+$BM_GETCHECK = 0x00F0
+$BM_SETCHECK = 0x00F1
+$BST_CHECKED = 1
 
 $script:failed = $false
 function Check {
@@ -72,6 +78,20 @@ function Get-IniSetting {
     if ($m.Success) { return $m.Groups[1].Value }
     return ""
 }
+
+function Get-CtrlText {
+    param([IntPtr]$Parent, [int]$Id)
+    $c = [SmokeWin32]::GetDlgItem($Parent, $Id)
+    if ($c.ToInt64() -eq 0) { return "" }
+    $sb = New-Object System.Text.StringBuilder 128
+    [void][SmokeWin32]::SendMessageText($c, 0x000D, [IntPtr]128, $sb)
+    return $sb.ToString()
+}
+
+# UTF-16 text built from code points so this script stays ASCII-only for PS 5.1.
+$txtKnow = -join ([char[]](0x77E5, 0x9053, 0x4E86))            # "知道了"
+$txtShortBreak = -join ([char[]](0x77ED, 0x4F11, 0x606F, 0x4E2D))  # "短休息中"
+$txtPause = -join ([char[]](0x6682, 0x505C))                    # "暂停"
 
 $origAppData = $env:APPDATA
 $tmp = Join-Path $env:TEMP ("pomodoro-smoke-" + [Guid]::NewGuid().ToString("N"))
@@ -237,6 +257,22 @@ try {
         Check $topmost "alert window WS_EX_TOPMOST" ("exstyle=0x{0:X}" -f $exStyle)
         Check $isForeground "alert window foreground" ("fg=0x{0:X} alert=0x{1:X}" -f $fg.ToInt64(), $alert.ToInt64())
 
+        # Default auto_start=1: the next phase (short break) is already
+        # counting down while the alert popup is still on screen.
+        $panelState = Get-CtrlText $panel 1102
+        Check ($panelState -eq $txtShortBreak) "next phase auto-started (panel state)" ("state=$panelState")
+        $panelTime1 = Get-CtrlText $panel 1103
+        Start-Sleep -Milliseconds 1300
+        $panelTime2 = Get-CtrlText $panel 1103
+        Check ($panelTime2 -match '^00:5\d$') "break countdown already running under alert" ("text=$panelTime1 -> $panelTime2")
+        Check ($panelTime2 -ne $panelTime1) "break countdown ticking under alert" ("text=$panelTime1 -> $panelTime2")
+        $alertPrimary = Get-CtrlText $alert 1204
+        Check ($alertPrimary -eq $txtKnow) "alert primary button is dismiss in auto mode" ("text=$alertPrimary")
+        $snoozeCtrl = [SmokeWin32]::GetDlgItem($alert, 1205)
+        $skipCtrl = [SmokeWin32]::GetDlgItem($alert, 1206)
+        Check (-not ([SmokeWin32]::IsWindowVisible($snoozeCtrl))) "alert snooze button hidden in auto mode"
+        Check ([SmokeWin32]::IsWindowVisible($skipCtrl)) "alert skip-break visible while break running"
+
         # Settings opened while the alert is on screen must be topmost above it.
         [void][SmokeWin32]::PostMessageW($panel, $WM_COMMAND, [IntPtr]1004, [IntPtr]::Zero)
         $settings = [IntPtr]::Zero
@@ -261,6 +297,10 @@ try {
         [void][SmokeWin32]::PostMessageW($alert, $WM_COMMAND, [IntPtr]1204, [IntPtr]::Zero)
         Start-Sleep -Milliseconds 500
         Check (-not ([SmokeWin32]::IsWindowVisible($alert))) "alert hidden after primary command"
+        $panelStateAfter = Get-CtrlText $panel 1102
+        Check ($panelStateAfter -eq $txtShortBreak) "dismiss keeps next phase running" ("state=$panelStateAfter")
+        $panelPrimaryAfter = Get-CtrlText $panel 1104
+        Check ($panelPrimaryAfter -eq $txtPause) "panel primary is pause after dismiss" ("text=$panelPrimaryAfter")
     }
 
     [void][SmokeWin32]::PostMessageW($panel, $WM_COMMAND, [IntPtr]1004, [IntPtr]::Zero)
@@ -297,12 +337,19 @@ try {
     if ($settings.ToInt64() -ne 0) {
         $workEdit = [SmokeWin32]::GetDlgItem($settings, 1301)
         [void][SmokeWin32]::SendMessageString($workEdit, $WM_SETTEXT, [IntPtr]::Zero, "999")
+        $autoChk = [SmokeWin32]::GetDlgItem($settings, 1310)
+        Check ($autoChk.ToInt64() -ne 0) "auto-start checkbox exists"
+        $chk = [SmokeWin32]::SendMessageValue($autoChk, $BM_GETCHECK, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64()
+        Check ($chk -eq $BST_CHECKED) "auto-start checkbox checked by default" ("check=$chk")
+        [void][SmokeWin32]::SendMessageValue($autoChk, $BM_SETCHECK, [IntPtr]::Zero, [IntPtr]::Zero)
         [void][SmokeWin32]::PostMessageW($settings, $WM_COMMAND, [IntPtr]1308, [IntPtr]::Zero)
         Start-Sleep -Milliseconds 500
         Check (-not ([SmokeWin32]::IsWindowVisible($settings))) "settings hidden after save command 1308"
         $savedIni = [System.IO.File]::ReadAllText($iniPath)
         $savedWork = Get-IniSetting $savedIni "work_minutes"
         Check ($savedWork -eq "180") "settings save clamps work_minutes to 180" ("work_minutes=$savedWork")
+        $savedAuto = Get-IniSetting $savedIni "auto_start"
+        Check ($savedAuto -eq "0") "settings save writes auto_start=0 after unchecking" ("auto_start=$savedAuto")
         foreach ($key in @("short_break_minutes", "long_break_minutes", "long_break_every", "alert_mode", "sound")) {
             $expected = Get-IniSetting $iniOriginal $key
             $actual = Get-IniSetting $savedIni $key

@@ -15,18 +15,21 @@ static void test_default_settings(void) {
     CHECK(s.work_minutes == 25 && s.short_break_minutes == 5);
     CHECK(s.long_break_minutes == 15 && s.long_break_every == 4);
     CHECK(s.alert_mode == ALERT_WINDOW && s.sound == true);
+    CHECK(s.auto_start == true);
 }
 
 static void test_clamp_settings(void) {
-    Settings s = { 0, -3, 999, 0, ALERT_NOTIFICATION, false };
+    Settings s = { 0, -3, 999, 0, ALERT_NOTIFICATION, false, false };
     logic_clamp_settings(&s);
     CHECK(s.work_minutes == 1 && s.short_break_minutes == 1);
     CHECK(s.long_break_minutes == 180 && s.long_break_every == 1);
     CHECK(s.alert_mode == ALERT_NOTIFICATION && s.sound == false);
-    Settings t = { 200, 61, 200, 13, ALERT_WINDOW, true };
+    CHECK(s.auto_start == false);
+    Settings t = { 200, 61, 200, 13, ALERT_WINDOW, true, true };
     logic_clamp_settings(&t);
     CHECK(t.work_minutes == 180 && t.short_break_minutes == 60);
     CHECK(t.long_break_minutes == 180 && t.long_break_every == 12);
+    CHECK(t.auto_start == true);
 }
 
 static void test_phase_duration(void) {
@@ -200,6 +203,66 @@ static void test_dismiss_alert(void) {
     CHECK(p.today_count == 1 && p.cycle_progress == 1);
 }
 
+static void test_auto_start_runs_next_phase(void) {
+    Pomodoro p = make_idle(2);
+    CHECK(p.settings.auto_start);
+    logic_start(&p, 0);
+    CHECK(logic_tick(&p, MIN_MS(25)));
+    /* 自动模式：应用层在到点后立即 logic_start，下一段开始计时 */
+    logic_start(&p, MIN_MS(25));
+    CHECK(p.state == STATE_RUNNING && p.phase == PHASE_SHORT_BREAK);
+    CHECK(p.deadline_ms == MIN_MS(25) + MIN_MS(5));
+    CHECK(logic_remaining_ms(&p, MIN_MS(25)) == MIN_MS(5));
+    CHECK(logic_can_skip_break(&p));          /* 休息进行中可跳过 */
+    CHECK(logic_tick(&p, MIN_MS(30)));
+    logic_start(&p, MIN_MS(30));
+    CHECK(p.state == STATE_RUNNING && p.phase == PHASE_WORK);
+    CHECK(p.deadline_ms == MIN_MS(30) + MIN_MS(25));
+    CHECK(!logic_can_skip_break(&p));         /* 工作进行中不可跳过 */
+    CHECK(logic_tick(&p, MIN_MS(55)));        /* 第 2 个番茄 -> 长休息 */
+    logic_start(&p, MIN_MS(55));
+    CHECK(p.phase == PHASE_LONG_BREAK && p.state == STATE_RUNNING);
+    CHECK(logic_can_skip_break(&p));
+    CHECK(logic_tick(&p, MIN_MS(70)));
+    logic_start(&p, MIN_MS(70));
+    CHECK(p.phase == PHASE_WORK && p.cycle_progress == 0 && p.state == STATE_RUNNING);
+    CHECK(p.deadline_ms == MIN_MS(70) + MIN_MS(25));
+}
+
+static void test_auto_start_skip_break_while_running(void) {
+    Pomodoro p = make_idle(4);
+    logic_start(&p, 0);
+    logic_tick(&p, MIN_MS(25));
+    logic_start(&p, MIN_MS(25));              /* 自动开始短休息 */
+    CHECK(logic_can_skip_break(&p));
+    logic_pause(&p, MIN_MS(26));
+    CHECK(logic_can_skip_break(&p));          /* 暂停的休息也可跳过 */
+    logic_skip_break(&p);
+    CHECK(p.state == STATE_IDLE && p.phase == PHASE_WORK);
+    CHECK(p.cycle_progress == 1 && p.today_count == 1);
+    CHECK(p.remaining_ms == MIN_MS(25));
+    logic_start(&p, MIN_MS(26));              /* 自动模式下跳过休息即开始工作 */
+    CHECK(p.state == STATE_RUNNING && p.phase == PHASE_WORK);
+    CHECK(p.deadline_ms == MIN_MS(26) + MIN_MS(25));
+}
+
+static void test_manual_mode_waits_for_click(void) {
+    Settings s; logic_default_settings(&s); s.auto_start = false;
+    Pomodoro p; logic_init(&p, &s, "2026-12-27");
+    logic_start(&p, 0);
+    CHECK(logic_tick(&p, MIN_MS(25)));
+    CHECK(p.state == STATE_ALERTING && p.phase == PHASE_SHORT_BREAK);
+    CHECK(logic_can_skip_break(&p));
+    logic_snooze(&p, MIN_MS(25));             /* 手动模式保留 +5 分钟 */
+    CHECK(p.snoozed);
+    logic_start(&p, MIN_MS(25) + 1);          /* 用户点击开始休息 */
+    CHECK(p.state == STATE_RUNNING && p.phase == PHASE_SHORT_BREAK);
+    CHECK(!p.snoozed);
+    CHECK(!logic_can_skip_break(&p));         /* 手动模式休息中不提供跳过 */
+    logic_skip_break(&p);
+    CHECK(p.state == STATE_RUNNING && p.phase == PHASE_SHORT_BREAK);
+}
+
 static void test_check_date_resets_and_keeps_running(void) {
     Pomodoro p = make_idle(4);
     logic_start(&p, 0);
@@ -231,7 +294,7 @@ static void test_set_settings(void) {
     Settings u; logic_default_settings(&u); u.long_break_every = 2;
     logic_set_settings(&q, &u);                       /* 间隔改小：进度钳制 */
     CHECK(q.cycle_progress == 2);
-    Settings v = { 0, 0, 0, 0, ALERT_NOTIFICATION, false };
+    Settings v = { 0, 0, 0, 0, ALERT_NOTIFICATION, false, false };
     logic_set_settings(&q, &v);                       /* 越界设置被钳制 */
     CHECK(q.settings.work_minutes == 1 && q.settings.long_break_every == 1);
     CHECK(q.cycle_progress <= 1);
@@ -257,33 +320,40 @@ static void test_serialize_settings_exact(void) {
     int n = logic_serialize_settings(&s, buf, sizeof buf);
     const char *want =
         "[settings]\nwork_minutes=25\nshort_break_minutes=5\nlong_break_minutes=15\n"
-        "long_break_every=4\nalert_mode=window\nsound=1\n";
+        "long_break_every=4\nalert_mode=window\nsound=1\nauto_start=1\n";
     CHECK(strcmp(buf, want) == 0 && n == (int)strlen(want));
 }
 
 static void test_serialize_settings_notification_silent(void) {
-    Settings s = { 40, 7, 20, 3, ALERT_NOTIFICATION, false };
+    Settings s = { 40, 7, 20, 3, ALERT_NOTIFICATION, false, false };
     char buf[256];
     logic_serialize_settings(&s, buf, sizeof buf);
     CHECK(strstr(buf, "work_minutes=40\n") != NULL);
     CHECK(strstr(buf, "alert_mode=notification\n") != NULL);
     CHECK(strstr(buf, "sound=0\n") != NULL);
+    CHECK(strstr(buf, "auto_start=0\n") != NULL);
 }
 
 static void test_parse_settings_roundtrip(void) {
-    Settings in = { 40, 7, 20, 3, ALERT_NOTIFICATION, false }, out;
+    Settings in = { 40, 7, 20, 3, ALERT_NOTIFICATION, false, false }, out;
     char buf[256];
     logic_serialize_settings(&in, buf, sizeof buf);
     logic_parse_settings(&out, buf);
     CHECK(out.work_minutes == 40 && out.short_break_minutes == 7);
     CHECK(out.long_break_minutes == 20 && out.long_break_every == 3);
     CHECK(out.alert_mode == ALERT_NOTIFICATION && out.sound == false);
+    CHECK(out.auto_start == false);
 }
 
 static void test_parse_settings_dirty(void) {
     Settings s;
     logic_parse_settings(&s, "");
     CHECK(s.work_minutes == 25 && s.alert_mode == ALERT_WINDOW && s.sound == true);
+    CHECK(s.auto_start == true);
+    logic_parse_settings(&s, "[settings]\nauto_start=0\n");
+    CHECK(s.auto_start == false);
+    logic_parse_settings(&s, "[settings]\nauto_start=1\n");
+    CHECK(s.auto_start == true);
     const char *dirty =
         "garbage line\r\n"
         "[other]\r\nwork_minutes=99\r\n"
@@ -294,6 +364,7 @@ static void test_parse_settings_dirty(void) {
         "long_break_every=999\r\n"
         "alert_mode=bogus\r\n"
         "sound=yes\r\n"
+        "auto_start=maybe\r\n"
         "unknown_key=1\r\n";
     logic_parse_settings(&s, dirty);
     CHECK(s.work_minutes == 40);
@@ -301,6 +372,7 @@ static void test_parse_settings_dirty(void) {
     CHECK(s.long_break_minutes == 15);
     CHECK(s.long_break_every == 12);
     CHECK(s.alert_mode == ALERT_WINDOW && s.sound == true);
+    CHECK(s.auto_start == true);              /* 非法值保持默认开 */
 }
 
 static void test_parse_saved_state(void) {
@@ -353,6 +425,9 @@ int main(void) {
     test_skip_long_break_resets_progress();
     test_skip_break_guard();
     test_dismiss_alert();
+    test_auto_start_runs_next_phase();
+    test_auto_start_skip_break_while_running();
+    test_manual_mode_waits_for_click();
     test_check_date_resets_and_keeps_running();
     test_set_settings();
     test_restore_state();

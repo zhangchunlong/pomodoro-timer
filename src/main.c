@@ -28,7 +28,7 @@
 #define ALERT_W 320
 #define ALERT_H 208
 #define SETTINGS_W 360
-#define SETTINGS_H 344
+#define SETTINGS_H 366
 
 #define CLR_ACCENT        RGB(0xD9, 0x4B, 0x3F)
 #define CLR_ACCENT_HOVER  RGB(0xC2, 0x3E, 0x33)
@@ -512,8 +512,12 @@ static void app_refresh(void) {
 }
 
 static void app_handle_skip(void) {
+    if (!logic_can_skip_break(&g_p)) return;
     bool was_long = (g_p.phase == PHASE_LONG_BREAK);
     logic_skip_break(&g_p);
+    /* 自动模式：跳过休息后直接开始工作，不再等待点击 */
+    if (g_p.settings.auto_start)
+        logic_start(&g_p, (int64_t)GetTickCount64());
     if (was_long) app_persist();
     alert_hide();
     app_refresh();
@@ -535,7 +539,8 @@ static void tray_remove(void) {
 }
 
 static int panel_h_logical(void) {
-    return g_p.state == STATE_ALERTING ? PANEL_H_ALERT : PANEL_H_IDLE;
+    return (g_p.state == STATE_ALERTING || logic_can_skip_break(&g_p))
+               ? PANEL_H_ALERT : PANEL_H_IDLE;
 }
 
 static void panel_anchor(HWND hwnd, HMONITOR mon, UINT flags) {
@@ -638,7 +643,10 @@ static void handle_command(UINT id) {
         ns.alert_mode = IsDlgButtonChecked(g_settings, IDC_SET_MODE_NOTIFY) == BST_CHECKED
                             ? ALERT_NOTIFICATION : ALERT_WINDOW;
         ns.sound = IsDlgButtonChecked(g_settings, IDC_SET_SOUND) == BST_CHECKED;
+        ns.auto_start = IsDlgButtonChecked(g_settings, IDC_SET_AUTO_START) == BST_CHECKED;
         logic_set_settings(&g_p, &ns);
+        /* 手动等待提醒期间打开「自动开始下一段」：立刻开始下一段 */
+        if (ns.auto_start && g_p.state == STATE_ALERTING) logic_start(&g_p, now);
         app_persist();
         ShowWindow(g_settings, SW_HIDE);
         hover_reset();
@@ -650,7 +658,8 @@ static void handle_command(UINT id) {
         hover_reset();
         break;
     case IDC_ALERT_PRIMARY:
-        logic_start(&g_p, now);
+        /* 手动模式：开始下一段；自动模式（下一段已计时）：等同「知道了」 */
+        if (g_p.state == STATE_ALERTING) logic_start(&g_p, now);
         alert_hide();
         app_refresh();
         break;
@@ -728,11 +737,21 @@ static void panel_layout(void) {
     MoveWindow(GetDlgItem(g_panel, IDC_PANEL_SETTINGS),
                set_x, S(g_panel, 164), sw, S(g_panel, 36), TRUE);
 
-    int half = (inner - gap) / 2;
-    MoveWindow(GetDlgItem(g_panel, IDC_PANEL_SNOOZE),
-               m, S(g_panel, 212), half, S(g_panel, 32), TRUE);
-    MoveWindow(GetDlgItem(g_panel, IDC_PANEL_SKIP),
-               m + half + gap, S(g_panel, 212), inner - half - gap, S(g_panel, 32), TRUE);
+    HWND snz = GetDlgItem(g_panel, IDC_PANEL_SNOOZE);
+    HWND skp = GetDlgItem(g_panel, IDC_PANEL_SKIP);
+    bool show_snooze = snz && ((GetWindowLongPtrW(snz, GWL_STYLE) & WS_VISIBLE) != 0);
+    bool show_skip = skp && ((GetWindowLongPtrW(skp, GWL_STYLE) & WS_VISIBLE) != 0);
+    int y2 = S(g_panel, 212);
+    int h2 = S(g_panel, 32);
+    if (show_snooze && show_skip) {
+        int half = (inner - gap) / 2;
+        MoveWindow(snz, m, y2, half, h2, TRUE);
+        MoveWindow(skp, m + half + gap, y2, inner - half - gap, h2, TRUE);
+    } else if (show_snooze) {
+        MoveWindow(snz, m, y2, inner, h2, TRUE);
+    } else if (show_skip) {
+        MoveWindow(skp, m, y2, inner, h2, TRUE);
+    }
 }
 
 static void panel_create_controls(HWND hwnd) {
@@ -809,16 +828,23 @@ static void alert_layout(void) {
     int kw = S(g_alert, 92);
     int y = S(g_alert, 150);
     int bh = S(g_alert, 34);
-    HWND skip = GetDlgItem(g_alert, IDC_ALERT_SKIP);
-    bool show_skip = skip && ((GetWindowLongPtrW(skip, GWL_STYLE) & WS_VISIBLE) != 0);
-    int total = show_skip ? pw + gap + nw + gap + kw : pw + gap + nw;
+    HWND b_primary = GetDlgItem(g_alert, IDC_ALERT_PRIMARY);
+    HWND b_snooze = GetDlgItem(g_alert, IDC_ALERT_SNOOZE);
+    HWND b_skip = GetDlgItem(g_alert, IDC_ALERT_SKIP);
+    bool show_snooze = b_snooze && ((GetWindowLongPtrW(b_snooze, GWL_STYLE) & WS_VISIBLE) != 0);
+    bool show_skip = b_skip && ((GetWindowLongPtrW(b_skip, GWL_STYLE) & WS_VISIBLE) != 0);
+    int total = pw + (show_snooze ? gap + nw : 0) + (show_skip ? gap + kw : 0);
     int x = (cw - total) / 2;
-    MoveWindow(GetDlgItem(g_alert, IDC_ALERT_PRIMARY), x, y, pw, bh, TRUE);
-    x += pw + gap;
-    MoveWindow(GetDlgItem(g_alert, IDC_ALERT_SNOOZE), x, y, nw, bh, TRUE);
+    MoveWindow(b_primary, x, y, pw, bh, TRUE);
+    x += pw;
+    if (show_snooze) {
+        x += gap;
+        MoveWindow(b_snooze, x, y, nw, bh, TRUE);
+        x += nw;
+    }
     if (show_skip) {
-        x += nw + gap;
-        MoveWindow(GetDlgItem(g_alert, IDC_ALERT_SKIP), x, y, kw, bh, TRUE);
+        x += gap;
+        MoveWindow(b_skip, x, y, kw, bh, TRUE);
     }
 }
 
@@ -835,20 +861,23 @@ static void alert_show(void) {
     wchar_t title[32];
     wchar_t subtitle[64];
     wchar_t primary[32];
+    bool auto_start = g_p.settings.auto_start;
     if (g_p.phase == PHASE_SHORT_BREAK) {
         lstrcpynW(title, L"工作结束", ARRAYSIZE(title));
-        swprintf(subtitle, ARRAYSIZE(subtitle), L"休息 %d 分钟",
+        swprintf(subtitle, ARRAYSIZE(subtitle),
+                 auto_start ? L"已开始休息 %d 分钟" : L"休息 %d 分钟",
                  g_p.settings.short_break_minutes);
-        lstrcpynW(primary, L"开始休息", ARRAYSIZE(primary));
+        lstrcpynW(primary, auto_start ? L"知道了" : L"开始休息", ARRAYSIZE(primary));
     } else if (g_p.phase == PHASE_LONG_BREAK) {
         lstrcpynW(title, L"工作结束", ARRAYSIZE(title));
-        swprintf(subtitle, ARRAYSIZE(subtitle), L"长休息 %d 分钟",
+        swprintf(subtitle, ARRAYSIZE(subtitle),
+                 auto_start ? L"已开始长休息 %d 分钟" : L"长休息 %d 分钟",
                  g_p.settings.long_break_minutes);
-        lstrcpynW(primary, L"开始休息", ARRAYSIZE(primary));
+        lstrcpynW(primary, auto_start ? L"知道了" : L"开始休息", ARRAYSIZE(primary));
     } else {
         lstrcpynW(title, L"休息结束", ARRAYSIZE(title));
-        lstrcpynW(subtitle, L"开始工作", ARRAYSIZE(subtitle));
-        lstrcpynW(primary, L"开始工作", ARRAYSIZE(primary));
+        lstrcpynW(subtitle, auto_start ? L"已开始工作" : L"开始工作", ARRAYSIZE(subtitle));
+        lstrcpynW(primary, auto_start ? L"知道了" : L"开始工作", ARRAYSIZE(primary));
     }
 
     char mmss[8];
@@ -865,6 +894,8 @@ static void alert_show(void) {
     SetDlgItemTextW(g_alert, IDC_ALERT_SUBTITLE, subtitle);
     SetDlgItemTextW(g_alert, IDC_ALERT_TIME, time_text);
     SetDlgItemTextW(g_alert, IDC_ALERT_PRIMARY, primary);
+    ShowWindow(GetDlgItem(g_alert, IDC_ALERT_SNOOZE),
+               (!auto_start && g_p.state == STATE_ALERTING) ? SW_SHOW : SW_HIDE);
     ShowWindow(GetDlgItem(g_alert, IDC_ALERT_SKIP),
                logic_can_skip_break(&g_p) ? SW_SHOW : SW_HIDE);
     alert_layout();
@@ -916,12 +947,18 @@ static void notify_alert(void) {
     lstrcpynW(nid.szInfoTitle, L"番茄钟", ARRAYSIZE(nid.szInfoTitle));
     if (g_p.phase == PHASE_SHORT_BREAK) {
         swprintf(nid.szInfo, ARRAYSIZE(nid.szInfo),
-                 L"工作结束，休息 %d 分钟", g_p.settings.short_break_minutes);
+                 g_p.settings.auto_start ? L"工作结束，已开始休息 %d 分钟"
+                                         : L"工作结束，休息 %d 分钟",
+                 g_p.settings.short_break_minutes);
     } else if (g_p.phase == PHASE_LONG_BREAK) {
         swprintf(nid.szInfo, ARRAYSIZE(nid.szInfo),
-                 L"工作结束，长休息 %d 分钟", g_p.settings.long_break_minutes);
+                 g_p.settings.auto_start ? L"工作结束，已开始长休息 %d 分钟"
+                                         : L"工作结束，长休息 %d 分钟",
+                 g_p.settings.long_break_minutes);
     } else {
-        lstrcpynW(nid.szInfo, L"休息结束，开始工作", ARRAYSIZE(nid.szInfo));
+        lstrcpynW(nid.szInfo,
+                  g_p.settings.auto_start ? L"休息结束，已开始工作" : L"休息结束，开始工作",
+                  ARRAYSIZE(nid.szInfo));
     }
     nid.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
     Shell_NotifyIconW(NIM_MODIFY, &nid);
@@ -1057,11 +1094,13 @@ static void settings_layout(void) {
                m + S(g_settings, 164), radio_y, S(g_settings, 110), radio_h, TRUE);
     MoveWindow(GetDlgItem(g_settings, IDC_SET_SOUND),
                m, S(g_settings, 244), S(g_settings, 120), radio_h, TRUE);
+    MoveWindow(GetDlgItem(g_settings, IDC_SET_AUTO_START),
+               m, S(g_settings, 274), S(g_settings, 200), radio_h, TRUE);
 
     int save_w = S(g_settings, 96);
     int cancel_w = S(g_settings, 88);
     int gap = S(g_settings, 12);
-    int btn_y = S(g_settings, 286);
+    int btn_y = S(g_settings, 308);
     int btn_h = S(g_settings, 34);
     int save_x = cw - m - save_w;
     int cancel_x = save_x - gap - cancel_w;
@@ -1109,6 +1148,7 @@ static void settings_create_controls(HWND hwnd) {
     create_child(hwnd, L"BUTTON", IDC_SET_MODE_NOTIFY, L"系统通知",
                  BS_AUTORADIOBUTTON);
     create_child(hwnd, L"BUTTON", IDC_SET_SOUND, L"提示音", BS_AUTOCHECKBOX);
+    create_child(hwnd, L"BUTTON", IDC_SET_AUTO_START, L"自动开始下一段", BS_AUTOCHECKBOX);
     create_child(hwnd, L"BUTTON", IDC_SET_SAVE, L"保存", BS_OWNERDRAW);
     create_child(hwnd, L"BUTTON", IDC_SET_CANCEL, L"取消", BS_OWNERDRAW);
 }
@@ -1135,6 +1175,8 @@ static void show_settings(void) {
                          ? IDC_SET_MODE_NOTIFY : IDC_SET_MODE_WINDOW);
     SendDlgItemMessageW(g_settings, IDC_SET_SOUND, BM_SETCHECK,
                         g_p.settings.sound ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendDlgItemMessageW(g_settings, IDC_SET_AUTO_START, BM_SETCHECK,
+                        g_p.settings.auto_start ? BST_CHECKED : BST_UNCHECKED, 0);
 
     int w, h;
     settings_outer_size(g_settings, &w, &h);
@@ -1282,6 +1324,8 @@ static LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             if (logic_check_date(&g_p, today)) app_persist();
             if (logic_tick(&g_p, now)) {
                 app_persist();
+                /* 自动模式：下一段立即开始计时，提醒照常弹出 */
+                if (g_p.settings.auto_start) logic_start(&g_p, now);
                 app_emit_alert();
             }
             app_refresh();

@@ -36,5 +36,6 @@
 #define IDC_SET_SOUND      1307
 #define IDC_SET_SAVE       1308
 #define IDC_SET_CANCEL     1309
+#define IDC_SET_AUTO_START 1310
 
 #endif

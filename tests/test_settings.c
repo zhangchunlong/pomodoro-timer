@@ -85,6 +85,7 @@ static void test_load_missing_defaults(void) {
     Pomodoro p;
     CHECK(!settings_load(&p, "2026-12-27"));
     CHECK(p.state == STATE_IDLE && p.settings.work_minutes == 25);
+    CHECK(p.settings.auto_start == true);
     CHECK(strcmp(p.today_date, "2026-12-27") == 0);
 }
 
@@ -96,6 +97,7 @@ static void test_roundtrip_and_day_change(void) {
     p.settings.work_minutes = 40; p.settings.short_break_minutes = 7;
     p.settings.long_break_minutes = 20; p.settings.long_break_every = 3;
     p.settings.alert_mode = ALERT_NOTIFICATION; p.settings.sound = false;
+    p.settings.auto_start = false;
     p.today_count = 3; p.cycle_progress = 2;
     CHECK(settings_save(&p));
     Pomodoro q;
@@ -103,11 +105,13 @@ static void test_roundtrip_and_day_change(void) {
     CHECK(q.settings.work_minutes == 40 && q.settings.short_break_minutes == 7);
     CHECK(q.settings.long_break_minutes == 20 && q.settings.long_break_every == 3);
     CHECK(q.settings.alert_mode == ALERT_NOTIFICATION && q.settings.sound == false);
+    CHECK(q.settings.auto_start == false);
     CHECK(q.today_count == 3 && q.cycle_progress == 2);
     Pomodoro r;
     CHECK(settings_load(&r, "2026-12-28"));            /* 跨天恢复 → 状态归零、设置保留 */
     CHECK(r.today_count == 0 && r.cycle_progress == 0);
     CHECK(strcmp(r.today_date, "2026-12-28") == 0 && r.settings.work_minutes == 40);
+    CHECK(r.settings.auto_start == false);
 }
 
 static void test_startup_rollover_persists(void) {
@@ -132,6 +136,7 @@ static void test_startup_rollover_persists(void) {
     CHECK(settings_load(&p, "2026-12-27"));
     CHECK(p.today_count == 0 && p.cycle_progress == 0);
     CHECK(strcmp(p.today_date, "2026-12-27") == 0 && p.settings.work_minutes == 30);
+    CHECK(p.settings.auto_start == true);              /* 旧配置缺 auto_start → 默认开 */
     char disk[1024];
     disk[0] = '\0';
     CHECK(read_file_text(L"rollover\\PomodoroTimer\\settings.ini", disk, sizeof disk));
@@ -140,6 +145,7 @@ static void test_startup_rollover_persists(void) {
     CHECK(strstr(disk, "today_count=0") != NULL);
     CHECK(strstr(disk, "cycle_progress=0") != NULL);
     CHECK(strstr(disk, "work_minutes=30") != NULL);
+    CHECK(strstr(disk, "auto_start=1") != NULL);
 }
 
 static void test_unicode_and_space_path(void) {
@@ -163,6 +169,7 @@ static void test_corrupt_file(void) {
     Pomodoro p;
     settings_load(&p, "2026-12-27");
     CHECK(p.settings.work_minutes == 25 && p.state == STATE_IDLE);
+    CHECK(p.settings.auto_start == true);
 }
 
 static void test_save_failure(void) {

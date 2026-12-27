@@ -20,6 +20,7 @@ void logic_default_settings(Settings *s) {
     s->long_break_every = DEFAULT_LONG_BREAK_EVERY;
     s->alert_mode = ALERT_WINDOW;
     s->sound = true;
+    s->auto_start = true;
 }
 
 void logic_clamp_settings(Settings *s) {
@@ -159,7 +160,12 @@ void logic_snooze(Pomodoro *p, int64_t now_ms) {
 }
 
 bool logic_can_skip_break(const Pomodoro *p) {
-    return p->state == STATE_ALERTING && p->phase != PHASE_WORK;
+    if (p->phase == PHASE_WORK) return false;
+    if (p->state == STATE_ALERTING) return true;
+    /* 自动模式没有 ALERTING：休息进行中（或暂停）时可直接跳过 */
+    if (p->settings.auto_start)
+        return p->state == STATE_RUNNING || p->state == STATE_PAUSED;
+    return false;
 }
 
 void logic_skip_break(Pomodoro *p) {
@@ -235,6 +241,7 @@ int logic_serialize_settings(const Settings *s, char *buf, size_t cap) {
     n = append_fmt(buf, cap, n, "alert_mode=%s\n",
                    s->alert_mode == ALERT_NOTIFICATION ? "notification" : "window");
     n = append_fmt(buf, cap, n, "sound=%d\n", s->sound ? 1 : 0);
+    n = append_fmt(buf, cap, n, "auto_start=%d\n", s->auto_start ? 1 : 0);
     return n;
 }
 
@@ -312,6 +319,9 @@ void logic_parse_settings(Settings *s, const char *ini_text) {
         } else if (strcmp(key, "sound") == 0) {
             if (strcmp(value, "1") == 0) s->sound = true;
             else if (strcmp(value, "0") == 0) s->sound = false;
+        } else if (strcmp(key, "auto_start") == 0) {
+            if (strcmp(value, "1") == 0) s->auto_start = true;
+            else if (strcmp(value, "0") == 0) s->auto_start = false;
         }
     }
     logic_clamp_settings(s);
