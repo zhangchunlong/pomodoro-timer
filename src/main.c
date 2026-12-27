@@ -22,6 +22,8 @@
 
 #define PANEL_W 260
 #define PANEL_H 200
+#define ALERT_W 300
+#define ALERT_H 180
 
 static HINSTANCE g_hInst;
 static Pomodoro g_p;
@@ -44,8 +46,16 @@ static void app_persist(void) {
     settings_save(&g_p);
 }
 
+static void alert_show(void);
+static void notify_alert(void);
+
 static void app_emit_alert(void) {
-    /* Task 9 实现提醒窗口、系统通知与提示音。 */
+    if (g_p.settings.sound) {
+        PlaySoundW(L"SystemNotification", NULL,
+                   SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
+    }
+    if (g_p.settings.alert_mode == ALERT_WINDOW) alert_show();
+    else notify_alert();
 }
 
 static void alert_hide(void) {
@@ -190,8 +200,13 @@ static void handle_command(UINT id) {
     int64_t now = (int64_t)GetTickCount64();
     switch (id) {
     case IDC_PANEL_PRIMARY:
-        if (g_p.state == STATE_RUNNING) logic_pause(&g_p, now);
-        else logic_start(&g_p, now);
+        if (g_p.state == STATE_RUNNING) {
+            logic_pause(&g_p, now);
+        } else {
+            bool was_alerting = (g_p.state == STATE_ALERTING);
+            logic_start(&g_p, now);
+            if (was_alerting) alert_hide();
+        }
         app_refresh();
         break;
     case IDC_PANEL_RESET:
@@ -208,6 +223,19 @@ static void handle_command(UINT id) {
         break;
     case IDC_PANEL_CLOSE:
         panel_hide();
+        break;
+    case IDC_ALERT_PRIMARY:
+        logic_start(&g_p, now);
+        alert_hide();
+        app_refresh();
+        break;
+    case IDC_ALERT_SNOOZE:
+        logic_snooze(&g_p, now);
+        alert_hide();
+        app_refresh();
+        break;
+    case IDC_ALERT_SKIP:
+        app_handle_skip();
         break;
     default:
         break;
@@ -275,6 +303,173 @@ static void panel_create_controls(HWND hwnd) {
     create_child(hwnd, L"BUTTON", IDC_PANEL_RESET, L"重置", BS_PUSHBUTTON);
     create_child(hwnd, L"BUTTON", IDC_PANEL_SNOOZE, L"+5 分钟", BS_PUSHBUTTON);
     create_child(hwnd, L"BUTTON", IDC_PANEL_SKIP, L"跳过休息", BS_PUSHBUTTON);
+}
+
+static void alert_outer_size(HWND ref, int *out_w, int *out_h) {
+    RECT r;
+    r.left = 0;
+    r.top = 0;
+    r.right = S(ref, ALERT_W);
+    r.bottom = S(ref, ALERT_H);
+    AdjustWindowRectEx(&r, WS_POPUP | WS_CAPTION | WS_SYSMENU, FALSE,
+                       WS_EX_TOPMOST | WS_EX_TOOLWINDOW);
+    *out_w = r.right - r.left;
+    *out_h = r.bottom - r.top;
+}
+
+static void alert_layout(void) {
+    int m = S(g_alert, 16);
+    int cw = S(g_alert, ALERT_W);
+    int inner = cw - 2 * m;
+
+    MoveWindow(GetDlgItem(g_alert, IDC_ALERT_TITLE),
+               m, S(g_alert, 14), inner, S(g_alert, 26), TRUE);
+    MoveWindow(GetDlgItem(g_alert, IDC_ALERT_SUBTITLE),
+               m, S(g_alert, 42), inner, S(g_alert, 20), TRUE);
+    MoveWindow(GetDlgItem(g_alert, IDC_ALERT_TIME),
+               m, S(g_alert, 66), inner, S(g_alert, 38), TRUE);
+
+    int gap = S(g_alert, 6);
+    int pw = S(g_alert, 88);
+    int nw = S(g_alert, 80);
+    int kw = S(g_alert, 88);
+    int x = (cw - (pw + nw + kw + 2 * gap)) / 2;
+    int y = S(g_alert, 124);
+    int bh = S(g_alert, 30);
+    MoveWindow(GetDlgItem(g_alert, IDC_ALERT_PRIMARY),
+               x, y, pw, bh, TRUE);
+    MoveWindow(GetDlgItem(g_alert, IDC_ALERT_SNOOZE),
+               x + pw + gap, y, nw, bh, TRUE);
+    MoveWindow(GetDlgItem(g_alert, IDC_ALERT_SKIP),
+               x + pw + gap + nw + gap, y, kw, bh, TRUE);
+}
+
+static void alert_create_controls(HWND hwnd) {
+    create_child(hwnd, L"STATIC", IDC_ALERT_TITLE, L"", SS_CENTER);
+    create_child(hwnd, L"STATIC", IDC_ALERT_SUBTITLE, L"", SS_CENTER);
+    create_child(hwnd, L"STATIC", IDC_ALERT_TIME, L"", SS_CENTER);
+    create_child(hwnd, L"BUTTON", IDC_ALERT_PRIMARY, L"", BS_DEFPUSHBUTTON);
+    create_child(hwnd, L"BUTTON", IDC_ALERT_SNOOZE, L"+5 分钟", BS_PUSHBUTTON);
+    create_child(hwnd, L"BUTTON", IDC_ALERT_SKIP, L"跳过休息", BS_PUSHBUTTON);
+}
+
+static void alert_show(void) {
+    wchar_t title[32];
+    wchar_t subtitle[64];
+    wchar_t primary[32];
+    if (g_p.phase == PHASE_SHORT_BREAK) {
+        lstrcpynW(title, L"工作结束", ARRAYSIZE(title));
+        swprintf(subtitle, ARRAYSIZE(subtitle), L"休息 %d 分钟",
+                 g_p.settings.short_break_minutes);
+        lstrcpynW(primary, L"开始休息", ARRAYSIZE(primary));
+    } else if (g_p.phase == PHASE_LONG_BREAK) {
+        lstrcpynW(title, L"工作结束", ARRAYSIZE(title));
+        swprintf(subtitle, ARRAYSIZE(subtitle), L"长休息 %d 分钟",
+                 g_p.settings.long_break_minutes);
+        lstrcpynW(primary, L"开始休息", ARRAYSIZE(primary));
+    } else {
+        lstrcpynW(title, L"休息结束", ARRAYSIZE(title));
+        lstrcpynW(subtitle, L"开始工作", ARRAYSIZE(subtitle));
+        lstrcpynW(primary, L"开始工作", ARRAYSIZE(primary));
+    }
+
+    char mmss[8];
+    logic_format_mmss(logic_phase_duration_ms(&g_p.settings, g_p.phase), mmss);
+    wchar_t time_text[8];
+    int tlen = 0;
+    while (mmss[tlen] != '\0' && tlen < 7) {
+        time_text[tlen] = (wchar_t)(unsigned char)mmss[tlen];
+        tlen++;
+    }
+    time_text[tlen] = L'\0';
+
+    SetDlgItemTextW(g_alert, IDC_ALERT_TITLE, title);
+    SetDlgItemTextW(g_alert, IDC_ALERT_SUBTITLE, subtitle);
+    SetDlgItemTextW(g_alert, IDC_ALERT_TIME, time_text);
+    SetDlgItemTextW(g_alert, IDC_ALERT_PRIMARY, primary);
+    ShowWindow(GetDlgItem(g_alert, IDC_ALERT_SKIP),
+               logic_can_skip_break(&g_p) ? SW_SHOW : SW_HIDE);
+
+    int w, h;
+    alert_outer_size(g_alert, &w, &h);
+    int x = 0, y = 0;
+    POINT pt = {0, 0};
+    GetCursorPos(&pt);
+    MONITORINFO mi;
+    mi.cbSize = sizeof mi;
+    if (GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi)) {
+        x = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - w) / 2;
+        y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - h) / 2;
+    }
+
+    ShowWindow(g_alert, SW_SHOWNORMAL);
+    SetWindowPos(g_alert, HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW);
+
+    DWORD fg_thread = GetWindowThreadProcessId(GetForegroundWindow(), NULL);
+    DWORD cur_thread = GetCurrentThreadId();
+    bool attached = (fg_thread != 0 && fg_thread != cur_thread &&
+                     AttachThreadInput(fg_thread, cur_thread, TRUE));
+    BringWindowToTop(g_alert);
+    SetForegroundWindow(g_alert);
+    SetFocus(g_alert);
+    if (attached) AttachThreadInput(fg_thread, cur_thread, FALSE);
+
+    if (GetForegroundWindow() != g_alert) {
+        FLASHWINFO fi;
+        fi.cbSize = sizeof fi;
+        fi.hwnd = g_alert;
+        fi.dwFlags = FLASHW_ALL | FLASHW_TIMERNOFG;
+        fi.uCount = 0;
+        fi.dwTimeout = 0;
+        FlashWindowEx(&fi);
+    }
+}
+
+static void notify_alert(void) {
+    NOTIFYICONDATAW nid = g_nid;
+    nid.uFlags = NIF_INFO;
+    lstrcpynW(nid.szInfoTitle, L"番茄钟", ARRAYSIZE(nid.szInfoTitle));
+    if (g_p.phase == PHASE_SHORT_BREAK) {
+        swprintf(nid.szInfo, ARRAYSIZE(nid.szInfo),
+                 L"工作结束，休息 %d 分钟", g_p.settings.short_break_minutes);
+    } else if (g_p.phase == PHASE_LONG_BREAK) {
+        swprintf(nid.szInfo, ARRAYSIZE(nid.szInfo),
+                 L"工作结束，长休息 %d 分钟", g_p.settings.long_break_minutes);
+    } else {
+        lstrcpynW(nid.szInfo, L"休息结束，开始工作", ARRAYSIZE(nid.szInfo));
+    }
+    nid.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+static LRESULT CALLBACK alert_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+    case WM_CREATE:
+        g_alert = hwnd;
+        alert_create_controls(hwnd);
+        alert_layout();
+        return 0;
+
+    case WM_CLOSE:
+        logic_dismiss_alert(&g_p);
+        alert_hide();
+        app_refresh();
+        return 0;
+
+    case WM_COMMAND:
+        if (HIWORD(wParam) == 0) {
+            UINT id = LOWORD(wParam);
+            if (id >= 1001 && id <= 1005) handle_menu_command(id);
+            else if (id >= 1100) handle_command(id);
+        }
+        return 0;
+
+    case WM_DESTROY:
+        g_alert = NULL;
+        return 0;
+    }
+
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
 static LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -413,6 +608,27 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
 
     g_panel = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, PANEL_CLASS, L"番茄钟",
                               WS_POPUP, 0, 0, 0, 0, NULL, NULL, g_hInst, NULL);
+
+    WNDCLASSEXW ac;
+    ac.cbSize = sizeof ac;
+    ac.style = 0;
+    ac.lpfnWndProc = alert_proc;
+    ac.cbClsExtra = 0;
+    ac.cbWndExtra = 0;
+    ac.hInstance = g_hInst;
+    ac.hIcon = g_hIcon;
+    ac.hCursor = LoadCursorW(NULL, IDC_ARROW);
+    ac.hbrBackground = (HBRUSH)(INT_PTR)(COLOR_WINDOW + 1);
+    ac.lpszMenuName = NULL;
+    ac.lpszClassName = ALERT_CLASS;
+    ac.hIconSm = NULL;
+    RegisterClassExW(&ac);
+
+    int aw, ah;
+    alert_outer_size(g_panel, &aw, &ah);
+    g_alert = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, ALERT_CLASS, L"番茄钟",
+                              WS_POPUP | WS_CAPTION | WS_SYSMENU,
+                              0, 0, aw, ah, NULL, NULL, g_hInst, NULL);
 
     g_msgTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     tray_add();
